@@ -185,7 +185,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
     uint64_t fCurPte[XIFB_CUR_DIM * XIFB_CUR_DIM * 4 / 4096] = {};
     IOSimpleLock *fCurLock = nullptr; bool fCurReady = false, fCurDdb = false, fCurOn = false;
-    bool fCurWanted = false; uint32_t fCurWhy = 1;   // pages and lock are there; the PLANE_SURF last logged while waiting
+    bool fCurWanted = false, fCurOffSaid = false; uint32_t fCurWhy = 1;   // pages and lock are there; the PLANE_SURF last logged while waiting
+    uint64_t fCurOffAt = 0;                         // after this, a declined image logs the "hw cursor off" line once
     uint32_t rd(uint32_t o) { return fR[o / 4]; }
     void wr(uint32_t o, uint32_t v) { fR[o / 4] = v; }
     void waitFrame() { uint32_t a = rd(0x70040); for (int i = 0; i < 50 && rd(0x70040) == a; i++) IODelay(500); }
@@ -221,7 +222,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         fCurLock = IOSimpleLockAlloc();
         return fCurLock != nullptr;
     }
-    bool curArm() {
+    bool curArm(bool offLine = false) {
         if (fCurReady) return true;
         if (!fCurWanted) return false;
         // Accept the GOP's framebuffer wherever the firmware put it, as long as it ends below our cursor pages. The block
@@ -238,7 +239,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const bool tiled = (pctl & (7u << 10)) != 0;                       // PLANE_CTL_TILED bits 12:10, 0 is linear
         const bool overlap = !fbBytes || fbEnd > XIFB_CUR_GGTT;      // the block must end at or below our 64 pages (also refuses one above)
         if (rd(XIFB_CUR_CTL) || !surf || (surf & 0xfffu) || tiled || overlap || rd(XIFB_P1_BUF) != 0x07ff0000u) {
-            if (surf != fCurWhy) {   // one line per PLANE_SURF value, not one per cursor image
+            if (offLine)             // still not armed a minute after start(): the cursor stays a software one
+                XIFBLOG("hw cursor off: display not as the GOP left it (cur %08x surf %08x end %llx buf %08x ctl %08x)", rd(XIFB_CUR_CTL),
+                        surf, (unsigned long long)fbEnd, rd(XIFB_P1_BUF), pctl);
+            else if (surf != fCurWhy) {   // one line per PLANE_SURF value, not one per cursor image
                 fCurWhy = surf;
                 XIFBLOG("hw cursor waiting: display not as needed (cur %08x surf %08x end %llx buf %08x ctl %08x)", rd(XIFB_CUR_CTL),
                         surf, (unsigned long long)fbEnd, rd(XIFB_P1_BUF), pctl);
@@ -286,7 +290,10 @@ public:
         bool ok = convertCursorImage(img, &d, &ci) && ci.cursorWidth && ci.cursorHeight &&
                   ci.cursorWidth <= XIFB_CUR_DIM && ci.cursorHeight <= XIFB_CUR_DIM;
         // convertCursorImage has recorded the format for postOpen()'s test; a real image waits until the plane is free
-        if (ok && !curArm()) { IOFree(st, bytes); return kIOReturnUnsupported; }
+        if (ok && !curArm()) {
+            if (!fCurOffSaid && fCurOffAt && mach_absolute_time() > fCurOffAt) { fCurOffSaid = true; curArm(true); }
+            IOFree(st, bytes); return kIOReturnUnsupported;
+        }
         if (ok) {
             // premultiplied ARGB, rows of 256 pixels
             for (unsigned y = 0; y < XIFB_CUR_DIM; y++)
@@ -361,7 +368,7 @@ public:
                     gRegs = nullptr; fMmio = m; fR = (volatile uint32_t *)m->getVirtualAddress();
                 }
         }
-        fCurWanted = curAlloc(); fCurReady = false;
+        fCurWanted = curAlloc(); fCurReady = false; clock_interval_to_deadline(60, kSecondScale, &fCurOffAt);
         if (fCurWanted) curArm();   // ready at once where the firmware framebuffer is clear of the cursor pages
         return IONDRVFramebuffer::start(provider);
     }
