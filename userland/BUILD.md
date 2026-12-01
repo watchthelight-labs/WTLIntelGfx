@@ -58,7 +58,7 @@ Cflags:
 
 ## Minimum macOS target
 
-- `-mmacosx-version-min=11.0` compiles and links (log kept as `logs/mesa-min11.0.log`). The futex code in `src/util/futex.c` picks its primitives at compile time: with a target of 14.4 or later it calls `os_sync_wait_on_address`, `os_sync_wait_on_address_with_timeout` and `os_sync_wake_by_address_any/all` (macOS 14.4 API); below 14.4 it calls `__ulock_wait`/`__ulock_wake` with `UL_COMPARE_AND_WAIT`, which libSystem exports on every version from 10.12. `intel_measure.c` also uses `mkfifoat` (13.0, only with `INTEL_MEASURE`).
+- `-mmacosx-version-min=11.0` compiles and links (log kept as `logs/mesa-min11.0.log`). The futex code in `src/util/futex.c` picks its primitives at compile time: with a target of 14.4 or later it calls `os_sync_wait_on_address`, `os_sync_wait_on_address_with_timeout` and `os_sync_wake_by_address_any/all` (macOS 14.4 API); below 14.4 it calls `__ulock_wait`/`__ulock_wake` with `UL_COMPARE_AND_WAIT`, which libSystem exports on every version from 10.12. The choice is not made again at run time, so a build with a target below 14.4 keeps using `__ulock_wait`/`__ulock_wake` on 14.4 and later as well. `intel_measure.c` also uses `mkfifoat` (13.0, only with `INTEL_MEASURE`).
 - Shipped build: Mesa at 14.4 (`minos 14.4`, no `-Wunguarded-availability` warnings left), libdrm at 11.0 (`minos 11.0`, no newer API used). A build at 13.0 with the `__ulock` path has run on macOS 13.7.8 (#10, #27); nothing below 13 has been tried.
 
 ## Outputs
