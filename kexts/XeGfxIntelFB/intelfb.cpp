@@ -314,6 +314,7 @@ public:
         return kIOReturnSuccess;
     }
     IOReturn setCursorState(SInt32 x, SInt32 y, bool visible) override {
+        // not fCurImg: until curArm() passes, curRegs() must not touch the cursor plane or the plane 1 DBUF registers
         if (!fCurReady) return IONDRVFramebuffer::setCursorState(x, y, visible);
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
         fCurX = x; fCurY = y; fCurVis = visible;
