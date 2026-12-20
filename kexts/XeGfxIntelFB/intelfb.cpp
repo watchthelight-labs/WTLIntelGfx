@@ -125,6 +125,25 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
     *len = want;
     return true;
 }
+// physical panel size in mm: prefer a base DTD's 12-bit mm size over the 1 cm basic fields (edid[21..22])
+static void xifbEdidSizeMm(const uint8_t *e, int len, uint16_t *w, uint16_t *h)
+{
+    if (len >= 128) {
+        uint16_t bw = (uint16_t)(e[21] * 10u), bh = (uint16_t)(e[22] * 10u);
+        for (int i = 0; i < 4; i++) {
+            const uint8_t *d = e + 54 + 18 * i;
+            if ((d[0] | d[1]) == 0) continue;
+            uint16_t mw = (uint16_t)(d[12] | ((unsigned)(d[14] & 0xf0) << 4));
+            uint16_t mh = (uint16_t)(d[13] | ((unsigned)(d[14] & 0x0f) << 8));
+            if (mw < 60 || mh < 60) continue;
+            // ignore DTD sizes that disagree with the basic cm fields by >20 mm (e.g. cm encoded in DTD mm fields)
+            if (bw && bh && ((mw > bw ? mw - bw : bw - mw) > 20 || (mh > bh ? mh - bh : bh - mh) > 20)) continue;
+            *w = mw; *h = mh; return;
+        }
+        if (bw && bh) { *w = bw; *h = bh; return; }
+    }
+    *w = 0; *h = 0;
+}
 // pipe A's frame counter over about half a second: the refresh rate the firmware's mode runs at, in 16.16
 static uint32_t xifbMeasureHz()
 {
@@ -332,9 +351,11 @@ public:
             if (!PE_parse_boot_argn("-xeintelfbnoedid", &off, sizeof off))
                 if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
                     gRegs = (volatile uint32_t *)m->getVirtualAddress();
-                    if (xifbReadEdid(fEdid, &fEdidLen))
+                    if (xifbReadEdid(fEdid, &fEdidLen)) {
+                        uint16_t mw = 0, mh = 0; xifbEdidSizeMm(fEdid, fEdidLen, &mw, &mh);
                         XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
-                                fEdid[10], fEdid[21] * 10, fEdid[22] * 10);
+                                fEdid[10], mw, mh);
+                    }
                     else { fEdidLen = 0; XIFBLOG("EDID: AUX A read failed, the display stays unnamed"); }
                     uint32_t meas = xifbMeasureHz();
                     fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas) : meas;
@@ -362,7 +383,8 @@ public:
         IOReturn r = IONDRVFramebuffer::getInformationForDisplayMode(mode, info);
         if (r != kIOReturnSuccess || !info) return r;
         if (fHz16) info->refreshRate = fHz16;
-        if (fEdidLen && fEdid[21] && fEdid[22]) { info->imageWidth = fEdid[21] * 10; info->imageHeight = fEdid[22] * 10; }
+        uint16_t mw = 0, mh = 0; xifbEdidSizeMm(fEdid, fEdidLen, &mw, &mh);
+        if (mw && mh) { info->imageWidth = mw; info->imageHeight = mh; }
         info->flags |= kDisplayModeValidForHiResFlag;
         return r;
     }
