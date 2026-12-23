@@ -36,6 +36,7 @@ static int nunused;
 static int running = CPUS;
 static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t cpu[CPUS];
+static sigset_t irq;
 
 static struct xnu_thread *
 address(void)
@@ -93,6 +94,7 @@ run(void *arg)
 
 	me = address();
 	ended(me);
+	pthread_sigmask(SIG_UNBLOCK, &irq, NULL);	/* before this, no CPU and no thread are there to be interrupted */
 	for (int i = 0; i < ENDS; i++) {
 		struct xnu_thread *t = address();
 
@@ -119,6 +121,9 @@ main(void)
 	for (int i = 0; i < ADDRS; i++)
 		unused[nunused++] = &mem[i];
 	sigaction(SIGUSR1, &sa, NULL);
+	sigemptyset(&irq);
+	sigaddset(&irq, SIGUSR1);
+	pthread_sigmask(SIG_BLOCK, &irq, NULL);	/* the new threads start with it blocked */
 	for (int i = 0; i < CPUS; i++)
 		CHECK(pthread_create(&cpu[i], NULL, run, (void *)(intptr_t)i) == 0);
 	while (__atomic_load_n(&running, __ATOMIC_SEQ_CST) > 0) {
