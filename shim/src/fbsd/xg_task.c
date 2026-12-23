@@ -16,7 +16,7 @@
 #include <sys/taskqueue.h>
 #include <sys/callout.h>
 #include <sys/time.h>
-#include "xg_xnu.h"
+#include "xg_sched_xnu.h"
 
 sbintime_t xg_sbinuptime(void);
 void xg_lock_acquire(struct lock_object *lo);
@@ -413,7 +413,10 @@ again:
 		if (xg_co_cur == c) {
 			xg_co_drain = 1;
 			mtx_unlock_spin(&xg_co_mtx);
-			pause_sbt("cdrain", SBT_1MS, 0, 0);
+			if (preemption_enabled())
+				pause_sbt("cdrain", SBT_1MS, 0, 0);
+			else
+				DELAY(1);	/* an irq_work function runs in an RCU section, which turns it off here */
 			mtx_lock_spin(&xg_co_mtx);
 			goto again;	/* its handler may have ended long ago, and anybody could arm it since */
 		}

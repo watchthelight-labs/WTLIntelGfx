@@ -103,7 +103,9 @@ xg_lock_release(struct lock_object *lo)
 static pthread_mutex_t turn_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t turn_cv = PTHREAD_COND_INITIALIZER;
 static int turn, draining, drain_ret, waits;	/* turn 1: the drain's */
-static __thread int is_drain;
+static int drain_level;				/* preemption level of the drain's caller */
+static __thread int is_drain, level;
+static int preemption_enabled(void) { return (level == 0); }
 static void
 give_turn(int to, int come_back)
 {
@@ -126,9 +128,11 @@ drain_waits(void)
 static int
 pause_sbt(const char *w, sbintime_t sbt, sbintime_t pr, int flags)
 {
+	CHECK(preemption_enabled());	/* XNU panics on a thread that blocks otherwise */
 	drain_waits();
 	return (0);
 }
+static void DELAY(int usec) { CHECK(usec > 0 && !preemption_enabled()); drain_waits(); }
 
 /* thread calls: with the ONCE option a call that is entered while it runs is queued again when it returns */
 typedef struct xg_xnu_call {
@@ -344,6 +348,7 @@ static void *
 drain_on_its_cpu(void *arg)
 {
 	is_drain = 1;
+	level = drain_level;
 	drain_ret = callout_drain(&a);
 	draining = 0;
 	give_turn(0, 0);
@@ -379,8 +384,9 @@ drained(void *arg)
 }
 static void drain_and_free(void) { r1 = callout_drain(&a); la.dead = 1; }
 static void
-drains(void)
+drains(int with_level)
 {
+	drain_level = with_level;
 	callout_init(&a, 1);
 	CHECK(callout_drain(&a) == -1);
 	fresh();
@@ -506,7 +512,8 @@ main(void)
 	CHECK(xg_co_call == NULL || xg_co_call->once);	/* two threads must not serve the queue at the same time */
 	order_and_moves();
 	with_a_lock();
-	drains();
+	drains(0);
+	drains(1);	/* in an irq_work function: preemption is off */
 	random_ops();
 	requests();
 	/* as late as it gets: no overflow on the way */
