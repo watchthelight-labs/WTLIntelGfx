@@ -1804,7 +1804,8 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 	if (n > max_count || end <= start || end > XG_VM_MAXUSER)
 		return (-1);
 	xg_vm_init();
-	if ((pa = malloc(n * sizeof(*pa), M_XGVM, M_WAITOK)) == NULL)
+	/* the process picked n; with M_WAITOK a size that XNU refuses would be a panic */
+	if ((pa = malloc(n * sizeof(*pa), M_XGVM, M_NOWAIT)) == NULL)
 		return (-1);
 	if ((h = malloc(sizeof(*h), M_XGVM, M_WAITOK | M_ZERO)) == NULL) {
 		free(pa, M_XGVM);

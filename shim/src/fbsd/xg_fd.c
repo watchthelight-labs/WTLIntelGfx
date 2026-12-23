@@ -246,12 +246,12 @@ _fdrop(struct file *fp, struct thread *td)
 /*
  * Private descriptor tables, one per XNU pid. XNU gives kexts no way to install a file in a process's own table, so
  * the numbers handed out here mean something only to XeGfx ioctls of the same process. A table is closed when the
- * last device instance its process opened is closed.
+ * last device instance its process opened is closed and no call by number of the process runs any more.
  */
 struct xg_fd_tbl {
 	LIST_ENTRY(xg_fd_tbl) ft_link;
 	int		ft_pid;
-	int		ft_devrefs;
+	int		ft_devrefs;	/* open instances and calls by number */
 	int		ft_nfiles;
 	struct file	**ft_files;
 };
@@ -282,6 +282,21 @@ xg_fd_tbl_get(int fd)
 	if (t == NULL || i >= (u_int)t->ft_nfiles)
 		return (NULL);
 	return (t->ft_files[i]);
+}
+
+/*
+ * An instance or a call by number of pid is done with the table. The last one takes it off the list and gets it, for
+ * xg_fd_tbl_close without the lock.
+ */
+static struct xg_fd_tbl *
+xg_fd_tbl_rele(int pid)
+{
+	struct xg_fd_tbl *t = xg_fd_tbl_find(pid);
+
+	if (t == NULL || --t->ft_devrefs != 0)
+		return (NULL);
+	LIST_REMOVE(t, ft_link);
+	return (t);
 }
 
 /* drops every file of a table taken off the list */
@@ -1089,7 +1104,7 @@ xg_fd_dev_close(int inst)
 	struct thread *td = curthread;
 	struct xg_fd_inst *xi;
 	struct xg_fd_cdev *xc;
-	struct xg_fd_tbl *t, *dead = NULL;
+	struct xg_fd_tbl *dead;
 	struct file *fp;
 	int error;
 
@@ -1103,11 +1118,7 @@ xg_fd_dev_close(int inst)
 	}
 	fp = xi->xi_fp;
 	xc = xi->xi_cdev;
-	t = xg_fd_tbl_find(xi->xi_pid);
-	if (t != NULL && --t->ft_devrefs == 0) {
-		LIST_REMOVE(t, ft_link);
-		dead = t;
-	}
+	dead = xg_fd_tbl_rele(xi->xi_pid);
 	xi->xi_fp = NULL;
 	xi->xi_cdev = NULL;
 	xi->xi_state = XI_FREE;
@@ -1122,16 +1133,24 @@ xg_fd_dev_close(int inst)
 	return (error);
 }
 
+/*
+ * The owner is checked under the lock that takes the reference: between two calls the instance can change hands. A
+ * caller that names its pid also holds that process's descriptor table from here on, until xg_fd_tbl_rele.
+ */
 int
-xg_fd_inst_fget(int inst, struct file **fpp)
+xg_fd_inst_fget(int inst, int pid, struct file **fpp)
 {
 	struct file *fp = NULL;
 
 	if (inst < 0 || inst >= XG_FD_NINST)
 		return (EBADF);
 	xg_fd_lock();
-	if (xg_fd_insts[inst].xi_state == XI_OPEN && fhold(xg_fd_insts[inst].xi_fp))
+	if (xg_fd_insts[inst].xi_state == XI_OPEN && (pid == XG_FD_ANYPID || xg_fd_insts[inst].xi_pid == pid) &&
+	    fhold(xg_fd_insts[inst].xi_fp)) {
 		fp = xg_fd_insts[inst].xi_fp;
+		if (pid != XG_FD_ANYPID)
+			xg_fd_tbl_find(pid)->ft_devrefs++;	/* the open instance holds it, so it is there */
+	}
 	xg_fd_unlock();
 	if (fp == NULL)
 		return (EBADF);
@@ -1172,30 +1191,53 @@ extern struct fileops linuxfileops;
 int (*xg_fd_map_ioctl)(void *lfile, void *key, unsigned long cmd, void *data);
 void (*xg_fd_map_close)(void *key);
 
+/* a close takes the file out of its instance first and ends its mappings then */
+static int
+xg_fd_inst_has(int inst, struct file *fp)
+{
+	int r;
+
+	xg_fd_lock();
+	r = xg_fd_insts[inst].xi_fp == fp;
+	xg_fd_unlock();
+	return (r);
+}
+
 int
-xg_fd_dev_ioctl(int inst, unsigned long cmd, void *data, int fflags)
+xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags)
 {
 	struct thread *td = curthread;
+	struct xg_fd_tbl *dead = NULL;
 	struct file *fp;
-	int error;
+	int error = ENOTTY;
 
-	if (xg_fd_inst_fget(inst, &fp) != 0)
-		return (ENXIO);
+	if (xg_fd_inst_fget(inst, pid, &fp) != 0)
+		return (pid == XG_FD_ANYPID ? ENXIO : EBADF);
 	/* group 'N', plus DRM_IOCTL_GET_PCIINFO ('d' 0x15), which drm-kmod declares but does not implement */
 	if ((IOCGROUP(cmd) == 'N' || (IOCGROUP(cmd) == 'd' && (cmd & 0xff) == 0x15)) && xg_fd_map_ioctl != NULL &&
 	    fp->f_ops == &linuxfileops) {
 		error = xg_fd_map_ioctl(fp->f_data, fp, cmd, data);
-		if (error != ENOTTY) {
-			fdrop(fp, td);
-			return (error);
-		}
+		/* the call by number holds no descriptor, so the node can be closed by now: a mapping that came too late for
+		 * the close would keep its object's pages until a later file with this address is closed */
+		if (error != ENOTTY && !xg_fd_inst_has(inst, fp))
+			xg_fd_map_close(fp);
 	}
-	if (cmd == FIONBIO)
-		xg_fd_sync_nonblock(fp, *(int *)data != 0);
-	else
-		xg_fd_sync_nonblock(fp, (fflags & FNONBLOCK) != 0);
-	error = fo_ioctl(fp, cmd, data, td->td_ucred, td);
+	if (error == ENOTTY) {
+		if (cmd == FIONBIO)
+			xg_fd_sync_nonblock(fp, *(int *)data != 0);
+		else
+			xg_fd_sync_nonblock(fp, (fflags & FNONBLOCK) != 0);
+		error = fo_ioctl(fp, cmd, data, td->td_ucred, td);
+	}
 	fdrop(fp, td);
+	/* the same for a descriptor it made: when the process has no node any more, it goes with the table here */
+	if (pid != XG_FD_ANYPID) {
+		xg_fd_lock();
+		dead = xg_fd_tbl_rele(pid);
+		xg_fd_unlock();
+	}
+	if (dead != NULL)
+		xg_fd_tbl_close(dead, td);
 	return (error);
 }
 
@@ -1210,7 +1252,7 @@ xg_fd_dev_rw(int inst, int write, unsigned long long uaddr, unsigned long len, l
 	int error;
 
 	*done = 0;
-	if (xg_fd_inst_fget(inst, &fp) != 0)
+	if (xg_fd_inst_fget(inst, XG_FD_ANYPID, &fp) != 0)
 		return (ENXIO);
 	xg_fd_sync_nonblock(fp, nonblock);
 	/* the user address goes through as is: LinuxKPI's read hands iov_base to copy_to_user */
@@ -1240,7 +1282,7 @@ xg_fd_dev_poll(int inst, int which)
 	struct file *fp;
 	int events, revents;
 
-	if (xg_fd_inst_fget(inst, &fp) != 0)
+	if (xg_fd_inst_fget(inst, XG_FD_ANYPID, &fp) != 0)
 		return (1);	/* gone: let select return and the read fail */
 	if (which == FREAD)
 		events = POLLIN | POLLRDNORM;

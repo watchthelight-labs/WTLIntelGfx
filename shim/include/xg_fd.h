@@ -32,11 +32,16 @@ void	xg_fd_diag(char *buf, unsigned long len);
 void	xg_fd_inst_free(int inst);
 int	xg_fd_dev_open(int inst, int fflags);
 int	xg_fd_dev_close(int inst);
-int	xg_fd_dev_ioctl(int inst, unsigned long cmd, void *data, int fflags);
+/*
+ * pid: the process that must have opened the instance. A caller that names it by number passes its own, since the
+ * number can go to another process at any time; XNU's calls on an open node pass XG_FD_ANYPID, the vnode vouches there.
+ */
+#define XG_FD_ANYPID		(-1)
+int	xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags);
 int	xg_fd_dev_rw(int inst, int write, unsigned long long uaddr, unsigned long len, long long *offset,
 	    int nonblock, unsigned long *done);
 int	xg_fd_dev_poll(int inst, int which);
-/* pid that opened the instance, -1 when it is not open */
+/* pid that opened the instance, -1 when it is not open; true only at that moment, so nothing may rely on it later */
 int	xg_fd_inst_owner(int inst);
 
 /*
@@ -60,8 +65,11 @@ struct thread;
 struct file;
 struct selinfo;
 
-/* held file of an open device instance, for the mmap ioctl path (the caller fdrops it) */
-int	xg_fd_inst_fget(int inst, struct file **fpp);
+/*
+ * held file of an open device instance, for the mmap ioctl path (the caller fdrops it). With a pid other than
+ * XG_FD_ANYPID the process's descriptor table is held too, and only xg_fd_dev_ioctl knows how to let go of it.
+ */
+int	xg_fd_inst_fget(int inst, int pid, struct file **fpp);
 /* a private eventfd descriptor in the calling process's table */
 int	xg_fd_eventfd_create(struct thread *td, unsigned int initval, int flags, int *fdp);
 /* FreeBSD selrecord/selwakeup for XeGfx; XNU exports functions of the same names with another ABI */

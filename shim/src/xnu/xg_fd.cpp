@@ -263,7 +263,8 @@ xg_fd_d_ioctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct proc *p)
 	if (inst < 0)
 		return (ENXIO);
 	xg_fd_rebase_wait(cmd, data, &sv);
-	error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, data, fflag)));
+	error = xg_fd_ioctl_note(inst, cmd,
+	    xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, XG_FD_ANYPID, cmd, data, fflag)));
 	xg_fd_restore_wait(&sv);
 	return (error);
 }
@@ -272,12 +273,12 @@ xg_fd_d_ioctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct proc *p)
 extern "C" int
 xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg)
 {
-	int inst = xg_fd_inst_of(xg_fd_makedev(0, minor)), error;
+	int inst = xg_fd_inst_of(xg_fd_makedev(0, minor)), pid = proc_selfpid(), error;
 	size_t len = IOCPARM_LEN(cmd);
 	char small[256] __attribute__((aligned(16)));
 	char *buf = small;
 
-	if (inst < 0 || xg_fd_inst_owner(inst) != proc_selfpid())
+	if (inst < 0 || xg_fd_inst_owner(inst) != pid)
 		return (EBADF);
 	if (len > IOCPARM_MAX)
 		return (ENOTTY);
@@ -293,7 +294,8 @@ xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg)
 		xg_fd_wait_save sv;
 
 		xg_fd_rebase_wait(cmd, buf, &sv);
-		error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, buf, 0)));
+		/* the copyin can sleep for as long as the caller likes, so the owner counts again when the file is taken */
+		error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, pid, cmd, buf, 0)));
 		xg_fd_restore_wait(&sv);
 	}
 	if (error == 0 && (cmd & IOC_OUT) && len != 0)

@@ -46,8 +46,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   Not run on hardware.
 - The arrays that `xg_map_ranges` builds for a GEM mapping come from `kvcalloc`, not `kcalloc`, so a large mapping
   no longer needs contiguous memory. Mountainatic/ArrowWhatever reported such failures after a long uptime.
-  If that allocation itself fails, the shim now panics (`M_WAITOK`) where it used to return `-ENOMEM`; this is much
-  rarer than the old contiguous-memory failure. Not run on hardware.
+  If that allocation itself fails, the mapping still returns `-ENOMEM`. Not run on hardware.
 - NMIntelFB sets `IOFBDependentID` and `IOFBDependentIndex` before `IOFramebuffer::start`. IOGraphics looks up the
   shared controller in `start`; with the property set afterwards the controller stayed null until the first open, and
   a power change queued at boot could fault on it (NullMoth's nvidia-macos-driver issue 555 shows the panic on other
@@ -136,6 +135,57 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   opens it with `O_EXCL` and `O_NOFOLLOW`, so a link placed there cannot make WindowServer write to another file. The
   Intel Metal device name comes from a PCI device of the display class, not from the first Intel device with a model
   property. Not compiled, not run on hardware.
+- Destroying a DRM syncobj handle twice no longer panics the machine. `idr_remove` panicked for an id that is not
+  allocated, and `drm_syncobj_destroy` gives it the handle from the ioctl as it comes, so any process that can open a
+  render node could stop the Mac. It returns NULL now, as on Linux, and the second destroy gets EINVAL. This is
+  FreeBSD's fix de87d1678ddc by Emmanuel Vadot, which is newer than the tree the kext is built from. Host test
+  `t_idr_remove`, not run on hardware.
+- The ioctl by number that XeGfxAccel offers WindowServer checks the opener where it takes the file, not only before it
+  copies the argument in. The copy can be made to sleep, and in that time the number could be closed and go to another
+  process, whose buffers the call then reached. It returns EBADF now. bayernliga123's fork closed the same gap by
+  holding the file from the first check on. Host test `t_remote_ioctl`, not run on hardware.
+- `spin_unlock()` gives the mutex back before it lets preemption in. LinuxKPI has the two steps the other way round,
+  which costs nothing on FreeBSD. On XNU the thread could be switched out between them with the lock still taken, and a
+  thread that wanted it inside another spinlock then spun with preemption off. The longest spin of a boot was above 1 ms
+  in 12 of 33 boots so far and 74 ms in the worst one, which this can explain. bayernliga123's fork reordered the lock
+  as well. Host test `t_spin_unlock`, not run on hardware.
+- An `M_NOWAIT` allocation with preemption off borrows from the next larger class of the reserve when its own is empty.
+  Until now it went to `IOMalloc`, which sleeps when its zone has to grow, and XNU panics on a thread that sleeps
+  there. The own class was empty 31 to 3867 times a boot in 36 of 55 boots; how many of those had preemption off is not
+  known. `debug.xegfx_mem` now tells: `lent` counts the borrowed blocks, `unsafe` the calls that still reach XNU's
+  allocator with preemption off, with the largest size. Borrowing is an idea of bayernliga123's fork, which returns NULL
+  when nothing is left. Here such a call still tries `IOMalloc`, because i915's `active_instance()` does not see a
+  failed allocation. Host test `t_nowait_lend`, not run on hardware.
+- Timers no longer leak. `callout_init` allocated an XNU thread call (128 bytes) that nothing freed, and every GPU
+  request sets up a watchdog timer, so each request left one behind. Callouts now wait in one sorted queue served by
+  one thread call, the way FreeBSD runs them, and a timer costs no allocation. The same change repairs three faults of
+  the old code: a timer moved from a long delay to a short one still fired at the later time, `callout_drain` could
+  return while the timer was about to run or had armed itself again, and `callout_stop` returned 0 for a timer that was
+  not armed, which `del_timer_sync` reports as an armed one. The leak was found by bayernliga123, whose fork also uses
+  one queue. Host test `t_callout`, not run on hardware.
+- A size chosen in an ioctl no longer panics the machine when XNU cannot serve it. `execbuffer2` with 15.8 million
+  buffers or more, and a userptr of 1 TiB or more, asked for an array above 2 GiB. XNU refuses that, and the shim's
+  `malloc` panicked over the refusal, although i915 tests for NULL. 2^34 timeline fences ran into a panic of XNU's own,
+  for a contiguous block of 512 GiB. Any process that can open a render node could stop the Mac this way. `kvmalloc`
+  hands the NULL on now and `contigmalloc` refuses anything above 2 GiB, so the ioctl returns ENOMEM. Host test
+  `t_alloc_refused`, not run on hardware.
+- Every GPU context of a process is closed when it closes the device. i915 reserves the id when a context is made and
+  stores the context at its first use, and FreeBSD's `xa_for_each` ended at an id that was only reserved. The used
+  contexts behind it stayed open for good, with their memory and a pointer to the freed file, and a GPU hang in one of
+  them would have written through that pointer. The loop passes over reserved entries now, as on Linux. FreeBSD's own
+  tree still has the fault. Host test `t_xa_for_each`, not run on hardware.
+- `callout_drain` takes a timer off the queue that another thread armed while the drain slept. Before, it returned with
+  the timer still queued, and its owner could free it. With preemption off a drain waits without a sleep: i915's fence
+  with a timeout cancels its timer inside an RCU section, and XNU panics on a thread that sleeps there. Host test
+  `t_callout`, not run on hardware.
+- A mapping or a descriptor that the ioctl by number makes while another thread closes the process's last node goes with
+  the node. Before, both stayed: the mapping kept its pages, and a later process with the same pid could look up the
+  descriptor's file. Host tests `t_remote_ioctl` and `t_fd_table`, not run on hardware.
+- The lock words of the `M_NOWAIT` reserve, of the table of contiguous blocks and of the table of per-CPU variables are
+  held with interrupts off. Before, XNU could switch their owner out while others spun with preemption off. Host tests
+  `t_nowait_lend`, `t_alloc_refused` and `t_dpcpu`, not run on hardware.
+- `debug.xegfx_spin` ends with the place of the longest wait for a lock, for example `longest: mtx (critical section) at
+  intel_uncore.c:700`. Host test `t_spin_where`, not run on hardware.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 

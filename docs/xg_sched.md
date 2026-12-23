@@ -28,6 +28,8 @@ Registration also fills two things the other files leave empty: `td_lock` (point
 
 FreeBSD's `sched_pin()` is an inline that only counts `td_pinned`, so on XNU a pinned thread can still migrate. LinuxKPI's RCU reads its per-CPU epoch record at `rcu_read_lock` and again at `rcu_read_unlock`, so a migration in between corrupts both records. `xg_sched_pin()`/`xg_sched_unpin()` bind the XNU thread to its CPU while pinned. They take effect only once a `sys/sched.h` override maps `sched_pin`/`sched_unpin` to them; that header is shared and not part of this file.
 
+In the code as it stands a pin is a critical section (no preemption, `td_critnest`), because kexts have no public CPU binding. LinuxKPI's `spin_lock()` pins too, so it also keeps XNU from switching threads while the lock is held. `shim/include/linux/spinlock.h` makes `spin_unlock()` release the mutex first and unpin second. FreeBSD has the two the other way round, and XNU switches threads inside the unpin when one that should run at once has become runnable: the owner then left its CPU with the mutex still taken, and a thread that wanted it inside another spinlock had to spin until the owner ran again.
+
 ## RCU (ck_epoch)
 
 LinuxKPI's `linux_rcu.c` is used unchanged on top of Concurrency Kit epochs. `ck_epoch_begin`/`ck_epoch_end` are inlines in `ck_epoch.h`, so the out-of-line part (`ck_epoch_init`, `ck_epoch_register`, `_ck_epoch_addref`, `_ck_epoch_delref`, `ck_epoch_synchronize_wait`) follows CK's `ck_epoch.c` (BSD-2-Clause, Samy Al Bahra) closely. On x86 (TSO) the acquire fence in `_ck_epoch_addref` is dropped, as CK does with `CK_MD_TSO`.

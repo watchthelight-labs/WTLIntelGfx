@@ -42,6 +42,10 @@ sbintime_t xg_sbinuptime(void);
 int xg_spin_panic = 1;
 unsigned long long xg_spin_max_us;	/* the longest spin seen */
 unsigned int xg_spin_long;		/* spins over 10 ms */
+/* the place of the longest one. Nobody waits for this lock: a spin that finds it taken leaves it to the next sample */
+static volatile u_int xg_spin_max_lock;
+static const char *xg_spin_max_kind, *xg_spin_max_file;
+static int xg_spin_max_line;
 
 void
 xg_spin_note(struct xg_spin *s, const char *kind, const char *name, const char *file, int line, unsigned long owner)
@@ -57,8 +61,15 @@ xg_spin_note(struct xg_spin *s, const char *kind, const char *name, const char *
 	}
 	absolutetime_to_nanoseconds(now - s->t0, &ns);
 	us = ns / 1000;
-	if (us > xg_spin_max_us)
-		xg_spin_max_us = us;
+	if (us > xg_spin_max_us && atomic_cmpset_acq_int(&xg_spin_max_lock, 0, 1)) {
+		if (us > xg_spin_max_us) {
+			xg_spin_max_us = us;
+			xg_spin_max_kind = kind;
+			xg_spin_max_file = file;
+			xg_spin_max_line = line;
+		}
+		atomic_store_rel_int(&xg_spin_max_lock, 0);
+	}
 	if (us >= 10000 && !s->counted) {
 		s->counted = 1;
 		xg_spin_long++;
@@ -67,6 +78,32 @@ xg_spin_note(struct xg_spin *s, const char *kind, const char *name, const char *
 		panic("xegfx: %s %s spun %llu ms at %s:%d, owner %#lx, critnest %d, spinlock count %d, cpu %d",
 		    kind, name ? name : "?", us / 1000, file ? file : "?", line, owner, curthread->td_critnest,
 		    curthread->td_md.md_spinlock_count, cpu_number());
+}
+
+/* the longest spin in us and its place, for debug.xegfx_spin */
+unsigned long long
+xg_spin_where(char *b, unsigned long n)
+{
+	unsigned long long us;
+	const char *kind, *file, *p;
+	int line, en = ml_set_interrupts_enabled(0);
+
+	while (!atomic_cmpset_acq_int(&xg_spin_max_lock, 0, 1))
+		cpu_spinwait();
+	us = xg_spin_max_us;
+	kind = xg_spin_max_kind;
+	file = xg_spin_max_file;
+	line = xg_spin_max_line;
+	atomic_store_rel_int(&xg_spin_max_lock, 0);
+	ml_set_interrupts_enabled(en);
+	for (p = file; p != NULL && *p != '\0'; p++)
+		if (*p == '/')
+			file = p + 1;
+	if (kind == NULL)
+		snprintf(b, n, "none");
+	else
+		snprintf(b, n, "%s at %s:%d", kind, file != NULL ? file : "?", line);
+	return (us);
 }
 
 /* wait-channel chains: a spin lock per bucket, held inside a critical section */
