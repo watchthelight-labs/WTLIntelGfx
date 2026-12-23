@@ -82,6 +82,7 @@ xg_irqoff_check(thread_call_param_t, thread_call_param_t)
 extern int xg_spin_panic;
 extern unsigned long long xg_spin_max_us;
 extern unsigned int xg_spin_long;
+unsigned long long xg_spin_where(char *b, unsigned long n);
 /* the firmware's console image, when pipe A scans it out at probe; i915's stolen allocator starts after it */
 unsigned long long xg_boot_fb_phys, xg_boot_fb_size;
 }
@@ -811,14 +812,15 @@ xegfx_trace_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 static int
 xegfx_spin_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-	char b[120];
+	char b[200], where[80];
+	unsigned long long max_us = xg_spin_where(where, sizeof(where));
 
-	snprintf(b, sizeof(b), "max_us %llu long %u panic %d irqs %u handled %u", xg_spin_max_us, xg_spin_long, xg_spin_panic,
-	    xg_pci_irqs, xg_pci_handled);
+	snprintf(b, sizeof(b), "max_us %llu long %u panic %d irqs %u handled %u longest: %s", max_us, xg_spin_long,
+	    xg_spin_panic, xg_pci_irqs, xg_pci_handled, where);
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_spin, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_spin_sysctl, "A",
-    "the longest lock spin seen, spins over 10 ms, whether a spin past its limit panics");
+    "the longest lock spin seen, spins over 10 ms, whether a spin past its limit panics, where the longest one waited");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_trace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_trace_sysctl,
     "I", "1 = write the newest console line to NVRAM xegfx-step whenever it changes, outside the stages too");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_stage, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_stage_sysctl,
