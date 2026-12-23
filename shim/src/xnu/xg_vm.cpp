@@ -102,6 +102,29 @@ static xg_vm_xmem_t
 xg_vm_map_ranges(task_t task, const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     int writable, unsigned long long *addr);
 
+/*
+ * IOKit enters only the first page of each physical segment of a kernel mapping (populateDevicePager faults
+ * once per segment), and vm_fault refuses to run with preemption off, so a page first touched under a
+ * spinlock panics (issue #26). Wiring and unwiring the range enters every page here, in thread context,
+ * without reading or writing their contents, which may be device memory.
+ */
+static IOReturn
+xg_vm_prefault(IOMemoryMap *map, mach_vm_size_t size)
+{
+	IOReturn kr;
+
+	if ((kr = map->wireRange(kIODirectionInOut, 0, size)) != KERN_SUCCESS) {
+		xg_printf("xegfx: vm: wireRange 0x%x for a %llu byte kernel mapping, pages stay unentered\n",
+		    kr, (unsigned long long)size);
+		return kr;
+	}
+	/* a failed unwire leaves the pages wired and entered, which the mapping can still use */
+	if ((kr = map->wireRange(kIODirectionNone, 0, size)) != KERN_SUCCESS)
+		xg_printf("xegfx: vm: unwireRange 0x%x for a %llu byte kernel mapping\n",
+		    kr, (unsigned long long)size);
+	return KERN_SUCCESS;
+}
+
 extern "C" xg_vm_xmem_t
 xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache, int writable,
     unsigned long long *uaddr)
@@ -146,6 +169,11 @@ xg_vm_map_ranges(task_t task, const unsigned long long *pa, const unsigned long 
 	map = md->createMappingInTask(task, 0, kIOMapAnywhere | xg_vm_cacheopt(cache) | (writable ? 0 : kIOMapReadOnly),
 	    0, size);
 	if (map == nullptr) {
+		md->release();
+		return nullptr;
+	}
+	if (task == kernel_task && xg_vm_prefault(map, size) != KERN_SUCCESS) {
+		map->release();
 		md->release();
 		return nullptr;
 	}
@@ -205,6 +233,11 @@ xg_vm_x_map_at(xg_vm_xmem_t resv, void *va, const unsigned long long *pa, unsign
 	map = md->createMappingInTask(kernel_task, (mach_vm_address_t)va, kIOMapOverwrite | xg_vm_cacheopt(cache), 0,
 	    ptoa_64(n));
 	if (map == nullptr) {
+		md->release();
+		return nullptr;
+	}
+	if (xg_vm_prefault(map, ptoa_64(n)) != KERN_SUCCESS) {
+		map->release();
 		md->release();
 		return nullptr;
 	}
