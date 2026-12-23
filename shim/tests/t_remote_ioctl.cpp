@@ -20,6 +20,7 @@
 #include <strings.h>
 #include <sys/types.h>
 #include "xg_fd.h"
+#include "xg_td.h"
 
 #undef FIONBIO
 #define IOC_VOID 0x20000000ul
@@ -113,6 +114,8 @@ fo_ioctl(struct file *fp, unsigned long, void *data, struct ucred *, struct thre
 
 static int pid;
 static int proc_selfpid(void) { return pid; }
+extern "C" int xg_td_enter(int) { return 0; }	/* t_td_entry.cpp */
+extern "C" void xg_td_leave(void) {}
 static void (*while_asleep)(void);	/* what other threads do while the copyin waits for its page */
 static int copyins, allocs;
 static int
