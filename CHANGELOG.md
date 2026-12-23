@@ -174,6 +174,18 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   contexts behind it stayed open for good, with their memory and a pointer to the freed file, and a GPU hang in one of
   them would have written through that pointer. The loop passes over reserved entries now, as on Linux. FreeBSD's own
   tree still has the fault. Host test `t_xa_for_each`, not run on hardware.
+- `callout_drain` takes a timer off the queue that another thread armed while the drain slept. Before, it returned with
+  the timer still queued, and its owner could free it. With preemption off a drain waits without a sleep: i915's fence
+  with a timeout cancels its timer inside an RCU section, and XNU panics on a thread that sleeps there. Host test
+  `t_callout`, not run on hardware.
+- A mapping or a descriptor that the ioctl by number makes while another thread closes the process's last node goes with
+  the node. Before, both stayed: the mapping kept its pages, and a later process with the same pid could look up the
+  descriptor's file. Host tests `t_remote_ioctl` and `t_fd_table`, not run on hardware.
+- The lock words of the `M_NOWAIT` reserve, of the table of contiguous blocks and of the table of per-CPU variables are
+  held with interrupts off. Before, XNU could switch their owner out while others spun with preemption off. Host tests
+  `t_nowait_lend`, `t_alloc_refused` and `t_dpcpu`, not run on hardware.
+- `debug.xegfx_spin` ends with the place of the longest wait for a lock, for example `longest: mtx (critical section) at
+  intel_uncore.c:700`. Host test `t_spin_where`, not run on hardware.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 
