@@ -118,13 +118,19 @@ xg_td_find(const void *k)
 	return (NULL);
 }
 
+/* the low five bits of its address are flags in a lock word, and IOMallocZero promises nothing about them: + 31 bytes */
+static struct thread *
+xg_td_align(char *mem)
+{
+	return ((struct thread *)(((uintptr_t)mem + 31) & ~(uintptr_t)31));
+}
+
 static struct thread *
 xg_td_make(void)
 {
-	/* the low five bits of its address are flags in a lock word, and IOMallocZero promises nothing about them */
 	const unsigned long bytes = sizeof(struct thread) + sizeof(struct xg_td_more) + 31;
 	char *mem = IOMallocZero(bytes);
-	struct thread *td = (struct thread *)(((uintptr_t)mem + 31) & ~(uintptr_t)31);
+	struct thread *td = xg_td_align(mem);
 
 	if (mem == NULL)
 		return (NULL);
@@ -599,9 +605,9 @@ xg_kern_init(void)
 	proc0.p_pid = 0;
 	strlcpy(proc0.p_comm, "kernel", sizeof(proc0.p_comm));
 	for (int i = 0; i < mp_ncpus; i++) {
-		struct thread *td = IOMallocZero(sizeof(*td));
+		struct thread *td = xg_td_align(IOMallocZero(sizeof(*td) + 31));
 
-		if (td == NULL)
+		if (td == NULL)		/* no memory: 0 + 31 is rounded down to 0 */
 			panic("xegfx: no memory for the interrupt shadows");
 		xg_td_setup(td, "interrupt");
 		/* preemption is off already, so its critical sections need no lock: the count never falls to 0 */

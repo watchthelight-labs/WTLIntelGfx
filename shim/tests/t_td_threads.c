@@ -7,8 +7,8 @@
 // extract: shim/src/fbsd/xg_sched.c xg_sched_spin_lock xg_sched_spin_unlock xg_sched_tid_bucket xg_sched_td_register
 // extract: shim/src/fbsd/xg_sched.c xg_sched_td_reset xg_sched_td_busy tdfind
 // extract: shim/src/fbsd/xg_kern.c xg_spin_lock xg_spin_unlock xg_td_tab_lock xg_td_tab_unlock xg_td_hash xg_td_find
-// extract: shim/src/fbsd/xg_kern.c xg_td_make xg_td_setup xg_td_take xg_td_drop xg_curthread xg_td_enter xg_td_leave
-// extract: shim/src/fbsd/xg_kern.c critical_enter_KBI critical_exit_KBI xg_kern_init
+// extract: shim/src/fbsd/xg_kern.c xg_td_align xg_td_make xg_td_setup xg_td_take xg_td_drop xg_curthread xg_td_enter
+// extract: shim/src/fbsd/xg_kern.c xg_td_leave critical_enter_KBI critical_exit_KBI xg_kern_init
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>

@@ -8,8 +8,8 @@
 // extract: shim/src/fbsd/xg_sched.c xg_sched_spin_lock xg_sched_spin_unlock xg_sched_tid_bucket xg_sched_td_register
 // extract: shim/src/fbsd/xg_sched.c xg_sched_td_reset xg_sched_td_busy tdfind
 // extract: shim/src/fbsd/xg_kern.c xg_spin_lock xg_spin_unlock xg_td_tab_lock xg_td_tab_unlock xg_td_hash xg_td_find
-// extract: shim/src/fbsd/xg_kern.c xg_td_make xg_td_setup xg_td_take xg_td_drop xg_curthread xg_td_enter xg_td_leave
-// extract: shim/src/fbsd/xg_kern.c xg_td_diag critical_enter_KBI critical_exit_KBI xg_kern_init
+// extract: shim/src/fbsd/xg_kern.c xg_td_align xg_td_make xg_td_setup xg_td_take xg_td_drop xg_curthread xg_td_enter
+// extract: shim/src/fbsd/xg_kern.c xg_td_leave xg_td_diag critical_enter_KBI critical_exit_KBI xg_kern_init
 #include "td_model.h"
 #include <setjmp.h>
 
@@ -417,6 +417,8 @@ main(void)
 	char b[200];
 
 	xg_kern_init();
+	for (int i = 0; i < mp_ncpus; i++)
+		CHECK(((uintptr_t)xg_td_intr[i] & 31) == 0);
 	mallocs = 0;
 	for (irq_always = 0; irq_always < 2; irq_always++) {
 		come_and_go();
