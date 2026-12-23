@@ -151,16 +151,27 @@ static void nanoseconds_to_absolutetime(unsigned long long ns, unsigned long lon
 #define XG_THREAD_UNINT 0
 
 static int mallocs, frees, refuse_mallocs, refuse_locks;
+#define SIZE_OF(p) (((unsigned long *)(p))[-1])	/* in the bytes before a block; 0 when it was given back */
 static void *
 IOMallocZero(unsigned long n)
 {
+	void *p;
+
 	if (refuse_mallocs)
 		return (NULL);
 	CHECK(irq_off == 0 && irq_depth == 0);	/* it can sleep */
 	__sync_fetch_and_add(&mallocs, 1);
-	return ((void *)((((uintptr_t)calloc(1, n + 48) + 31) & ~(uintptr_t)31) + 16));	/* aligned to 16 and no more */
+	p = (void *)((((uintptr_t)calloc(1, n + 48) + 31) & ~(uintptr_t)31) + 16);	/* aligned to 16 and no more */
+	SIZE_OF(p) = n;
+	return (p);
 }
-static void IOFree(void *p, unsigned long n) { __sync_fetch_and_add(&frees, 1); }
+static void
+IOFree(void *p, unsigned long n)
+{
+	CHECK(((uintptr_t)p & 31) == 16 && SIZE_OF(p) == n);	/* the address and the size of IOMallocZero */
+	SIZE_OF(p) = 0;
+	__sync_fetch_and_add(&frees, 1);
+}
 typedef struct { int x; } xg_lck_grp_t;
 typedef struct { volatile int held; } xg_lck_spin_t;
 static xg_lck_grp_t the_grp;
