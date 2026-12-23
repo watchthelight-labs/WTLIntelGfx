@@ -28,6 +28,7 @@
 #include "xg_wait.h"
 #include "xg_dma.h"
 #include "xg_misc.h"
+#include "xg_td.h"
 
 /* the FreeBSD side cannot see XNU's headers, so the wait flags it uses are checked here */
 static_assert(XG_THREAD_UNINT == THREAD_UNINT && XG_THREAD_ABORTSAFE == THREAD_ABORTSAFE, "XG_THREAD_* flags");
@@ -844,6 +845,16 @@ xegfx_mem_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 	xg_mem_diag(b, sizeof(b));
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
+static int
+xegfx_threads_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	char b[192];
+
+	xg_td_diag(b, sizeof(b));
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_threads, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
+    xegfx_threads_sysctl, "A", "XeGfx thread shadows in use, and calls refused because there were too many");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_mem, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_mem_sysctl, "A",
     "XeGfx M_NOWAIT reserve per size class and its misses");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_fd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_fd_sysctl, "A",
@@ -865,6 +876,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_hold,
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,
+	&sysctl__debug_xegfx_threads,
 };
 
 /* Linux's struct va_format, the argument of "%pV" */
