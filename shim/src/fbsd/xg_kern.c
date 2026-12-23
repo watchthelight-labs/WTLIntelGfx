@@ -13,6 +13,8 @@
 #include <sys/malloc.h>
 #include <machine/atomic.h>
 #include "xg_xnu.h"
+#include "xg_sched.h"
+#include "xg_td.h"
 
 int hz = 1000;
 sbintime_t tick_sbt = SBT_1S / 1000;
@@ -24,20 +26,38 @@ int mp_ncpus = 1;
 u_int mp_maxid = 0;
 struct proc proc0;
 extern struct mtx xg_thread_lock_mtx;
-void xg_sched_td_register(struct thread *td);
 static struct ucred xg_cred0;
 static unsigned long long xg_boot_abs;
 
-/* each shadow is followed by its thread's own lck_spin, held for the length of a critical section */
-#define XG_TD_CRIT(td)	(*(xg_lck_spin_t **)((char *)(td) + sizeof(struct thread)))
-static xg_lck_grp_t *xg_lck_grp;
-
-/* thread shadows: open addressing on the XNU thread pointer. Entries are never removed, so 4096 distinct XNU threads
- * that call into the shim over the life of the kext fill it and the next one panics; nothing reaps a shadow yet. */
-#define XG_TD_SLOTS 4096
+/*
+ * Thread shadows. curthread is the struct thread kept for the XNU thread that runs, found by the thread's address in the
+ * table xg_td (open addressing). Who gets a shadow, and until when, is in docs/xg_sched.md.
+ *
+ * curthread reads the table without a lock, from any context. That is safe because a thread looks only for its own key,
+ * which nobody else takes out while it lives, and because a removal leaves XG_TD_GONE wherever a probe for another key
+ * passes. A shadow is never freed, as FreeBSD never frees a struct thread, so whoever is late still finds one.
+ */
+#define XG_TD_GONE	((void *)1)
 static struct { void *key; struct thread *td; } xg_td[XG_TD_SLOTS];
-static volatile u_int xg_td_lock;
-static lwpid_t xg_next_tid = 100000;
+CTASSERT(XG_TD_MAX <= XG_TD_SLOTS / 2);		/* a full table would have no end for a probe */
+static volatile u_int xg_td_lock;		/* held with interrupts off, for every change to the table and to: */
+static struct thread *xg_td_free[2];		/* [1]: with a task_struct */
+static u_int xg_td_nfree, xg_td_used, xg_td_most, xg_td_users, xg_td_refused, xg_td_lost;
+static u_short xg_td_share[256];		/* of xg_td_users, by the low byte of the pid */
+static volatile u_int xg_td_kept;
+static struct thread *xg_td_intr[XG_MAXCPU];	/* for an interrupt on top of a thread that has no shadow */
+
+/* what follows each shadow; crit is its thread's own lck_spin, held for the length of a critical section */
+struct xg_td_more {
+	xg_lck_spin_t		*crit;
+	struct thread		*next;		/* free list */
+	unsigned long long	xtid;		/* thread_tid(): XNU gives the address to another thread after this one */
+	int			pid;		/* the process that is charged for it, negative for none */
+	u_int			holds;		/* entries that have not left; a first curthread without one counts too */
+};
+#define XG_TD_MORE(td)	((struct xg_td_more *)((td) + 1))
+#define XG_TD_CRIT(td)	(XG_TD_MORE(td)->crit)
+static xg_lck_grp_t *xg_lck_grp;
 
 static void
 xg_spin_lock(volatile u_int *l)
@@ -58,58 +78,223 @@ xg_curcpu(void)
 	return (cpu_number());
 }
 
-struct thread *
-xg_curthread(void)
+static int
+xg_td_tab_lock(void)
 {
-	void *k = current_thread();
-	u_int h = (u_int)(((uintptr_t)k >> 4) * 2654435761u) % XG_TD_SLOTS;
-	struct thread *td;
-	int en;
+	int en = ml_set_interrupts_enabled(0);
 
-	/* lock-free lookup: slots are only ever filled, never cleared */
-	for (u_int i = 0; i < XG_TD_SLOTS; i++) {
-		u_int s = (h + i) % XG_TD_SLOTS;
-		void *sk = atomic_load_acq_ptr((volatile uintptr_t *)&xg_td[s].key) ? xg_td[s].key : NULL;
+	xg_spin_lock(&xg_td_lock);
+	return (en);
+}
+
+static void
+xg_td_tab_unlock(int en)
+{
+	xg_spin_unlock(&xg_td_lock);
+	ml_set_interrupts_enabled(en);
+}
+
+static u_int
+xg_td_hash(const void *k)
+{
+	/* the product's high bits: the low bits of a thread's address repeat from one zone chunk to the next */
+	return ((u_int)(((uintptr_t)k * 0x9e3779b97f4a7c15ull) >> (64 - XG_TD_BITS)));
+}
+
+static struct thread *
+xg_td_find(const void *k)
+{
+	void *sk;
+
+	for (u_int i = 0, s = xg_td_hash(k); i < XG_TD_SLOTS; i++, s = (s + 1) % XG_TD_SLOTS) {
+		sk = (void *)atomic_load_acq_ptr((volatile uintptr_t *)&xg_td[s].key);
 		if (sk == k)
 			return (xg_td[s].td);
 		if (sk == NULL)
 			break;
 	}
-	/* first FreeBSD-side call on this XNU thread: make its shadow */
-	td = IOMallocZero(sizeof(*td) + sizeof(xg_lck_spin_t *));
+	return (NULL);
+}
+
+static struct thread *
+xg_td_make(void)
+{
+	struct thread *td = IOMallocZero(sizeof(*td) + sizeof(struct xg_td_more));
+
 	if (td == NULL)
-		panic("xegfx: no memory for a thread shadow");
+		return (NULL);
 	if (xg_lck_grp == NULL)
 		xg_lck_grp = lck_grp_alloc_init("xegfx", NULL);
-	if ((XG_TD_CRIT(td) = lck_spin_alloc_init(xg_lck_grp, NULL)) == NULL)
-		panic("xegfx: no spin lock for a thread shadow");
+	if ((XG_TD_CRIT(td) = lck_spin_alloc_init(xg_lck_grp, NULL)) == NULL) {
+		IOFree(td, sizeof(*td) + sizeof(struct xg_td_more));
+		return (NULL);
+	}
+	return (td);
+}
+
+static void
+xg_td_setup(struct thread *td, const char *name)
+{
 	td->td_proc = &proc0;
 	td->td_ucred = &xg_cred0;
 	td->td_lock = &xg_thread_lock_mtx;
-	td->td_tid = atomic_fetchadd_int((volatile u_int *)&xg_next_tid, 1);
 	td->td_priority = PUSER;
-	strlcpy(td->td_name, "xnu", sizeof(td->td_name));
-	en = ml_set_interrupts_enabled(0);
-	xg_spin_lock(&xg_td_lock);
-	for (u_int i = 0; i < XG_TD_SLOTS; i++) {
-		u_int s = (h + i) % XG_TD_SLOTS;
-		if (xg_td[s].key == k) {	/* raced with ourselves through an interrupt: keep the first */
-			IOFree(td, sizeof(*td) + sizeof(xg_lck_spin_t *));	/* its lck_spin is leaked: rare race */
-			td = xg_td[s].td;
-			break;
-		}
-		if (xg_td[s].key == NULL) {
-			xg_td[s].td = td;
-			atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, (uintptr_t)k);
-			break;
-		}
-		if (i == XG_TD_SLOTS - 1)
-			panic("xegfx: thread shadow table full");
+	strlcpy(td->td_name, name, sizeof(td->td_name));
+}
+
+/* gives thread k a shadow, a free one or a new one, when fewer than limit are in use */
+static int
+xg_td_take(void *k, u_int limit, int pid)
+{
+	unsigned long long xtid = thread_tid(k);
+	u_short *share = pid >= 0 ? &xg_td_share[pid & 0xff] : NULL;
+	struct thread *td, **fl;
+	u_int s;
+	int en;
+
+	en = xg_td_tab_lock();
+	if (xg_td_used >= limit || (share != NULL && *share >= XG_TD_PERPROC)) {
+		xg_td_refused++;
+		xg_td_tab_unlock(en);
+		return (EAGAIN);
 	}
-	xg_spin_unlock(&xg_td_lock);
-	ml_set_interrupts_enabled(en);
+	if (++xg_td_used > xg_td_most)
+		xg_td_most = xg_td_used;
+	if (share != NULL) {
+		(*share)++;
+		xg_td_users++;
+	}
+	/* kthread_stop() frees a kthread's task_struct, so it must not be one that others had (xg_sched_td_reset) */
+	fl = &xg_td_free[pid != XG_TD_KTHREAD && xg_td_free[1] != NULL];
+	if ((td = *fl) != NULL) {
+		*fl = XG_TD_MORE(td)->next;
+		xg_td_nfree--;
+	}
+	xg_td_tab_unlock(en);
+
+	if (td == NULL && (td = xg_td_make()) == NULL) {
+		en = xg_td_tab_lock();
+		xg_td_used--;
+		if (share != NULL) {
+			(*share)--;
+			xg_td_users--;
+		}
+		xg_td_tab_unlock(en);
+		return (ENOMEM);
+	}
+	/* a thread that comes back has the same td_tid again: drm_auth.c knows the one that opened a file by it */
+	xg_sched_td_reset(td, PID_MAX + 2 + (lwpid_t)(xtid % (INT_MAX - PID_MAX - 2)));
+	xg_td_setup(td, "xnu");
 	xg_sched_td_register(td);	/* tid lookup (tdfind) and proc0's thread list */
-	return (td);
+	XG_TD_MORE(td)->xtid = xtid;
+	XG_TD_MORE(td)->pid = pid;
+	XG_TD_MORE(td)->holds = 1;
+
+	en = xg_td_tab_lock();
+	for (s = xg_td_hash(k); xg_td[s].key != NULL && xg_td[s].key != XG_TD_GONE; s = (s + 1) % XG_TD_SLOTS)
+		;
+	xg_td[s].td = td;
+	atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, (uintptr_t)k);
+	xg_td_tab_unlock(en);
+	return (0);
+}
+
+/* takes the shadow away from thread k; when something still refers to it, no other thread may have it */
+static void
+xg_td_drop(void *k, struct thread *td, int busy)
+{
+	struct xg_td_more *m = XG_TD_MORE(td);
+	struct thread **fl = &xg_td_free[td->td_lkpi_task != NULL];
+	u_int s;
+	int en;
+
+	en = xg_td_tab_lock();
+	for (s = xg_td_hash(k); xg_td[s].key != k; s = (s + 1) % XG_TD_SLOTS)
+		;
+	atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, (uintptr_t)XG_TD_GONE);
+	/* no key's probe goes on past a slot that has an empty one behind it, so such marks are empty slots again */
+	if (xg_td[(s + 1) % XG_TD_SLOTS].key == NULL)
+		for (; xg_td[s].key == XG_TD_GONE; s = (s - 1) % XG_TD_SLOTS)
+			atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, 0);
+	xg_td_used--;
+	if (m->pid >= 0) {
+		xg_td_share[m->pid & 0xff]--;
+		xg_td_users--;
+	}
+	td->td_tid = -1;		/* tdfind passes it over */
+	if (busy) {
+		xg_td_lost++;
+	} else {
+		m->next = *fl;
+		*fl = td;
+		xg_td_nfree++;
+	}
+	xg_td_tab_unlock(en);
+}
+
+struct thread *
+xg_curthread(void)
+{
+	void *k = current_thread();
+	struct thread *td = xg_td_find(k);
+
+	if (td != NULL)
+		return (td);
+	/* the thread below may be on its way in or out, or have nothing to do with the driver */
+	if (ml_at_interrupt_context())
+		return (xg_td_intr[cpu_number()]);
+	/* a thread that XNU made and that has not entered, such as an interrupt's work loop: it keeps the shadow */
+	if (xg_td_take(k, XG_TD_MAX, XG_TD_MUST) != 0)
+		panic("xegfx: no thread shadow, %u in use", xg_td_used);
+	return (xg_td_find(k));
+}
+
+int
+xg_td_enter(int pid)
+{
+	void *k = current_thread();
+	struct thread *td = xg_td_find(k);
+	unsigned long long ms;
+	int error;
+
+	if (td != NULL && XG_TD_MORE(td)->xtid == thread_tid(k)) {
+		XG_TD_MORE(td)->holds++;
+		return (0);
+	}
+	if (td != NULL)		/* it was a dead thread's, and XNU gave the address to this one */
+		xg_td_drop(k, td, xg_sched_td_busy(td));
+	while ((error = xg_td_take(k, pid >= 0 ? XG_TD_USER : XG_TD_WAIT, pid)) != 0 && pid < 0) {
+		nanoseconds_to_absolutetime(1000000, &ms);
+		assert_wait_deadline(xg_td_free, XG_THREAD_UNINT, mach_absolute_time() + ms);
+		thread_block(NULL);
+	}
+	return (error);
+}
+
+void
+xg_td_leave(void)
+{
+	void *k = current_thread();
+	struct thread *td = xg_td_find(k);
+
+	/* a kernel thread that ends without having used curthread has none */
+	if (td == NULL || XG_TD_MORE(td)->holds == 0 || --XG_TD_MORE(td)->holds != 0)
+		return;
+	if (xg_sched_td_busy(td)) {
+		/* a lock names its owner by the shadow's address; it stays this thread's until it leaves without one */
+		if (atomic_fetchadd_int(&xg_td_kept, 1) == 0)
+			printf("xegfx: thread %d left the driver holding %d locks, critical section %u: "
+			    "it keeps its shadow\n", td->td_tid, td->td_locks, td->td_critnest);
+		return;
+	}
+	xg_td_drop(k, td, 0);
+}
+
+void
+xg_td_diag(char *buf, unsigned long len)
+{
+	snprintf(buf, len, "in use %u (%u by kernel threads), most %u, free %u; refused %u, left busy %u, lost %u",
+	    xg_td_used, xg_td_used - xg_td_users, xg_td_most, xg_td_nfree, xg_td_refused, xg_td_kept, xg_td_lost);
 }
 
 void
@@ -405,4 +590,14 @@ xg_kern_init(void)
 		CPU_SET(i, &all_cpus);
 	proc0.p_pid = 0;
 	strlcpy(proc0.p_comm, "kernel", sizeof(proc0.p_comm));
+	for (int i = 0; i < mp_ncpus; i++) {
+		struct thread *td = IOMallocZero(sizeof(*td));
+
+		if (td == NULL)
+			panic("xegfx: no memory for the interrupt shadows");
+		xg_td_setup(td, "interrupt");
+		/* preemption is off already, so its critical sections need no lock: the count never falls to 0 */
+		td->td_critnest = td->td_intr_nesting_level = td->td_no_sleeping = 1;
+		xg_td_intr[i] = td;
+	}
 }

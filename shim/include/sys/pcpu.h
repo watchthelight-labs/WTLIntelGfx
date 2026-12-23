@@ -1,6 +1,6 @@
 /* XeGfx: per-CPU data on XNU. FreeBSD keeps DPCPU variables in an ELF section copied per CPU and reaches the current
  * CPU's block through %gs; XNU has neither for kexts, so each DPCPU variable is an array indexed by CPU number and
- * curthread is a FreeBSD struct thread kept per XNU thread (xg_thread.c). */
+ * curthread is a FreeBSD struct thread kept per XNU thread (xg_kern.c). */
 #include_next <sys/pcpu.h>
 #ifndef _XG_PCPU_H_
 #define _XG_PCPU_H_

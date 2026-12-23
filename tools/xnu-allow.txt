@@ -66,6 +66,7 @@ thread_call_enter1_delayed
 thread_deallocate
 thread_set_thread_name
 thread_terminate
+thread_tid
 thread_wakeup_prim
 timevaladd
 vprintf

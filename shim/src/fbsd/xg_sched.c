@@ -252,6 +252,42 @@ xg_sched_td_register(struct thread *td)
 	xg_sched_spin_unlock(&xg_sched_reg_lock, en);
 }
 
+/*
+ * The range is the one that thread_create() clears or copies in a recycled struct thread. The task_struct stays with the
+ * shadow: a wakeup can still be on its way to it after the waiter has left, since i915's request_wait_wake() first takes
+ * itself off the waiter and then wakes. Whoever has the shadow by then wakes once for nothing, as Linux code must expect.
+ */
+void
+xg_sched_td_reset(struct thread *td, int tid)
+{
+	struct task_struct *ts = td->td_lkpi_task;
+	int en;
+
+	bzero(&td->td_startzero, __rangeof(struct thread, td_startzero, td_endcopy));
+	SIGEMPTYSET(td->td_siglist);
+	en = xg_sched_spin_lock(&xg_sched_reg_lock);
+	if (td->td_hash.le_prev != NULL) {
+		LIST_REMOVE(td, td_hash);
+		LIST_INSERT_HEAD(&xg_sched_tidhash[xg_sched_tid_bucket(tid)], td, td_hash);
+	}
+	td->td_tid = tid;
+	xg_sched_spin_unlock(&xg_sched_reg_lock, en);
+	if (ts != NULL) {
+		ts->pid = tid;
+		ts->bsd_interrupt_value = 0;
+		set_task_state(ts, TASK_RUNNING);
+	}
+}
+
+/* RCU read sections and spinlocks count as critical sections; shared sx and rw locks name no owner */
+int
+xg_sched_td_busy(struct thread *td)
+{
+	struct task_struct *ts = td->td_lkpi_task;
+
+	return (td->td_critnest != 0 || td->td_locks != 0 || (ts != NULL && atomic_read(&ts->usage) != 1));
+}
+
 /* the caller holds PROC_LOCK(td->td_proc), so no p_threads walker is inside the list */
 static void
 xg_sched_td_unregister_locked(struct thread *td)
@@ -295,7 +331,7 @@ tdfind(lwpid_t tid, pid_t pid)
 	xg_sched_spin_unlock(&xg_sched_reg_lock, en);
 	if (td == NULL)
 		return (NULL);
-	/* shadows are never freed; kthread_exit unregisters under PROC_LOCK, so recheck once it is held */
+	/* shadows are never freed, but this one may have changed hands since: recheck under PROC_LOCK */
 	p = td->td_proc;
 	PROC_LOCK(p);
 	if (td->td_hash.le_prev == NULL || td->td_tid != tid || (pid != -1 && p->p_pid != pid)) {
