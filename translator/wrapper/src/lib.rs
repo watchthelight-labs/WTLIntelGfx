@@ -3,9 +3,47 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+// guard: begin
+// Every exported function runs inside guarded!: a panic must not unwind through the C ABI (that aborts the host process,
+// and the host here is the window server). A panic becomes the function's failure value plus a message in the caller's
+// error buffer, and the thread-local settings the next call would inherit are cleared. Do not build this crate with
+// panic = "abort": the guard would then do nothing.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() { (*s).to_string() }
+    else if let Some(s) = p.downcast_ref::<String>() { s.clone() }
+    else { "unknown panic".to_string() }
+}
+unsafe fn write_err_text(err: *mut c_char, err_len: usize, msg: &str) {
+    if !err.is_null() && err_len > 0 {
+        let b = msg.as_bytes();
+        let n = b.len().min(err_len - 1);
+        std::ptr::copy_nonoverlapping(b.as_ptr(), err as *mut u8, n);
+        *err.add(n) = 0;
+    }
+}
+fn reset_thread_state() {
+    let _ = TG_LEN.try_with(|s| { if let Ok(mut l) = s.try_borrow_mut() { l.fill(0); } });
+    let _ = RSC.try_with(|c| c.set(0));
+}
+fn report_panic(err: *mut c_char, err_len: usize, p: &(dyn std::any::Any + Send)) {
+    let msg = format!("translator panic: {}", panic_text(p));
+    eprintln!("nvmtl_translate: {msg}");
+    unsafe { write_err_text(err, err_len, &msg); }
+    reset_thread_state();
+}
+macro_rules! guarded {
+    ($fail:expr, $err:expr, $err_len:expr, $body:block) => {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)) {
+            Ok(v) => v,
+            Err(p) => { report_panic($err, $err_len, &*p); $fail }
+        }
+    };
+}
+// guard: end
+
 static CAPS: AtomicU32 = AtomicU32::new(0);
 #[no_mangle]
-pub extern "C" fn nvmtl_translate_set_caps(caps: u32) { CAPS.store(caps, Ordering::Relaxed); }
+pub extern "C" fn nvmtl_translate_set_caps(caps: u32) { guarded!((), std::ptr::null_mut::<c_char>(), 0usize, { CAPS.store(caps, Ordering::Relaxed); }) }
 
 const NVMTL_TG_MAX: usize = 32;
 thread_local! {
@@ -15,7 +53,7 @@ thread_local! {
 }
 
 #[no_mangle]
-pub extern "C" fn nvmtl_translate_set_threadgroup_lengths(lens: *const u32, count: u32) {
+pub extern "C" fn nvmtl_translate_set_threadgroup_lengths(lens: *const u32, count: u32) { guarded!((), std::ptr::null_mut::<c_char>(), 0usize, {
     let n = if lens.is_null() { 0 } else { (count as usize).min(NVMTL_TG_MAX) };
     TG_LEN.with(|storage| {
         let mut lengths = storage.borrow_mut();
@@ -24,6 +62,7 @@ pub extern "C" fn nvmtl_translate_set_threadgroup_lengths(lens: *const u32, coun
             lengths[i] = unsafe { *lens.add(i) };
         }
     });
+})
 }
 
 fn threadgroup_lengths() -> Vec<(u32, u32)> {
@@ -40,7 +79,7 @@ fn threadgroup_lengths() -> Vec<(u32, u32)> {
 // MSAA. The plugin can name the real count for an MSAA pipeline with nvmtl_translate_set_raster_sample_count.
 thread_local! { static RSC: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 #[no_mangle]
-pub extern "C" fn nvmtl_translate_set_raster_sample_count(n: u32) { RSC.with(|c| c.set(n)); }
+pub extern "C" fn nvmtl_translate_set_raster_sample_count(n: u32) { guarded!((), std::ptr::null_mut::<c_char>(), 0usize, { RSC.with(|c| c.set(n)); }) }
 fn apply_rsc(mut o: metal2vulkan::passes::TransformOptions) -> metal2vulkan::passes::TransformOptions {
     if o.raster_sample_count.is_none() {
         let n = RSC.with(|c| c.get());
@@ -136,7 +175,7 @@ fn translate_one_as_written(ll: &str, st: Stage) -> Result<Vec<u8>, String> {
 pub extern "C" fn nvmtl_translate(
     ll: *const c_char, stage: *const c_char, out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -160,6 +199,7 @@ pub extern "C" fn nvmtl_translate(
         }
         Err(e) => { dump_failed(ll, st, &e); set_err(&e); -1 }
     }
+})
 }
 
 // A kernel that fails inside an app (Geekbench's OpenCL convolve) cannot be reproduced offline without its AIR.
@@ -176,14 +216,15 @@ fn dump_failed(ll: &str, st: Stage, e: &str) {
 }
 
 #[no_mangle]
-pub extern "C" fn nvmtl_translate_free(p: *mut u8, len: usize) {
+pub extern "C" fn nvmtl_translate_free(p: *mut u8, len: usize) { guarded!((), std::ptr::null_mut::<c_char>(), 0usize, {
     if !p.is_null() { unsafe { drop(Box::from_raw(std::slice::from_raw_parts_mut(p, len))); } }
+})
 }
 
 #[no_mangle]
 pub extern "C" fn nvmtl_visible_refs(
     ll: *const c_char, out: *mut *mut u8, out_len: *mut usize, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -202,6 +243,7 @@ pub extern "C" fn nvmtl_visible_refs(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 #[no_mangle]
@@ -209,7 +251,7 @@ pub extern "C" fn nvmtl_link_visible(
     ll: *const c_char, stage: *const c_char,
     syms: *const *const c_char, mods: *const *const c_char, n: usize,
     out: *mut *mut u8, out_len: *mut usize, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -241,13 +283,14 @@ pub extern "C" fn nvmtl_link_visible(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 #[no_mangle]
 pub extern "C" fn nvmtl_link_externs(
     ll: *const c_char, mods: *const *const c_char, n: usize,
     out: *mut *mut u8, out_len: *mut usize, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -272,6 +315,7 @@ pub extern "C" fn nvmtl_link_externs(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 #[no_mangle]
@@ -279,7 +323,7 @@ pub extern "C" fn nvmtl_lower_mesh(
     ll: *const c_char, entry: *const c_char,
     out_k: *mut *mut u8, out_k_len: *mut usize, out_v: *mut *mut u8, out_v_len: *mut usize,
     layout: *mut u32, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -303,6 +347,7 @@ pub extern "C" fn nvmtl_lower_mesh(
     give(m.kernel_ll, out_k, out_k_len);
     give(m.vertex_ll, out_v, out_v_len);
     0
+})
 }
 
 #[no_mangle]
@@ -312,7 +357,7 @@ pub extern "C" fn nvmtl_lower_mesh2(
     out_o: *mut *mut u8, out_o_len: *mut usize,
     out_k: *mut *mut u8, out_k_len: *mut usize, out_v: *mut *mut u8, out_v_len: *mut usize,
     layout: *mut u32, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     use metal2vulkan::mesh_lower::*;
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
@@ -366,6 +411,7 @@ pub extern "C" fn nvmtl_lower_mesh2(
     give(m.kernel_ll, out_k, out_k_len);
     give(m.vertex_ll, out_v, out_v_len);
     0
+})
 }
 
 #[no_mangle]
@@ -374,7 +420,7 @@ pub extern "C" fn nvmtl_link_runtime(
     refs: *const *const c_char, ref_mods: *const *const c_char, nref: usize,
     cands: *const *const c_char, cand_mods: *const *const c_char, ncand: usize,
     out: *mut *mut u8, out_len: *mut usize, err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -416,6 +462,7 @@ pub extern "C" fn nvmtl_link_runtime(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 #[no_mangle]
@@ -424,7 +471,7 @@ pub extern "C" fn nvmtl_translate_fc(
     indices: *const u32, sizes: *const u32, payloads: *const *const u8, n: usize,
     out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -476,6 +523,7 @@ pub extern "C" fn nvmtl_translate_fc(
         }
         Err(e) => { set_err(&e); -1 }
     }
+})
 }
 
 #[no_mangle]
@@ -483,7 +531,7 @@ pub extern "C" fn nvmtl_reflect(
     ll: *const c_char, stage: *const c_char,
     out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -507,6 +555,7 @@ pub extern "C" fn nvmtl_reflect(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 #[no_mangle]
@@ -515,7 +564,7 @@ pub extern "C" fn nvmtl_reflect_fc(
     indices: *const u32, sizes: *const u32, payloads: *const *const u8, n: usize,
     out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     let set_err = |msg: &str| unsafe {
         if !err.is_null() && err_len > 0 {
             let b = msg.as_bytes();
@@ -552,6 +601,7 @@ pub extern "C" fn nvmtl_reflect_fc(
     unsafe { *out = b.as_mut_ptr(); *out_len = b.len(); }
     std::mem::forget(b);
     0
+})
 }
 
 mod buffer_addresses;
@@ -628,29 +678,31 @@ mod storage_caps_tests {
 pub unsafe extern "C" fn nvmtl_lower_buffer_addresses(
     data: *const u8, len: usize, out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     if data.is_null() || out.is_null() || out_len.is_null() { return -1; }
     match buffer_addresses::lower(std::slice::from_raw_parts(data,len)) {
         Ok(v) => { let mut b=v.into_boxed_slice(); *out=b.as_mut_ptr(); *out_len=b.len(); std::mem::forget(b); 0 }
         Err(e) => { if !err.is_null() && err_len>0 { let n=e.len().min(err_len-1); std::ptr::copy_nonoverlapping(e.as_ptr(),err.cast(),n); *err.add(n)=0; } -1 }
     }
+})
 }
 #[no_mangle]
 pub unsafe extern "C" fn nvmtl_table_to_uniform(
     data: *const u8, len: usize, out: *mut *mut u8, out_len: *mut usize,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     if data.is_null() || out.is_null() || out_len.is_null() { return -1; }
     match table_ubo::convert(std::slice::from_raw_parts(data,len)) {
         Ok(v) => { let mut b=v.into_boxed_slice(); *out=b.as_mut_ptr(); *out_len=b.len(); std::mem::forget(b); 0 }
         Err(e) => { if !err.is_null() && err_len>0 { let n=e.len().min(err_len-1); std::ptr::copy_nonoverlapping(e.as_ptr(),err.cast(),n); *err.add(n)=0; } -1 }
     }
+})
 }
 #[no_mangle]
 pub unsafe extern "C" fn nvmtl_lower_buffer_addresses_ex(
     data: *const u8, len: usize, flags: u32, out: *mut *mut u8, out_len: *mut usize, info: *mut u32,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     if data.is_null() || out.is_null() || out_len.is_null() { return -1; }
     let r = buffer_addresses::lower(std::slice::from_raw_parts(data,len))
         .and_then(|v| if flags & 2 != 0 { table_ubo::convert(&v) } else { Ok(v) })
@@ -662,12 +714,13 @@ pub unsafe extern "C" fn nvmtl_lower_buffer_addresses_ex(
         }
         Err(e) => { if !err.is_null() && err_len>0 { let n=e.len().min(err_len-1); std::ptr::copy_nonoverlapping(e.as_ptr(),err.cast(),n); *err.add(n)=0; } -1 }
     }
+})
 }
 #[no_mangle]
 pub unsafe extern "C" fn nvmtl_lower_buffer_addresses_g2(
     data: *const u8, len: usize, flags: u32, mask: u32, out: *mut *mut u8, out_len: *mut usize, info: *mut u32,
     err: *mut c_char, err_len: usize,
-) -> i32 {
+) -> i32 { guarded!(-1, err, err_len, {
     if data.is_null() || out.is_null() || out_len.is_null() { return -1; }
     let mut eligible = 0u32;
     let r = buffer_addresses::lower(std::slice::from_raw_parts(data,len))
@@ -681,12 +734,13 @@ pub unsafe extern "C" fn nvmtl_lower_buffer_addresses_g2(
         }
         Err(e) => { if !err.is_null() && err_len>0 { let n=e.len().min(err_len-1); std::ptr::copy_nonoverlapping(e.as_ptr(),err.cast(),n); *err.add(n)=0; } -1 }
     }
+})
 }
 #[no_mangle]
 pub unsafe extern "C" fn nvmtl_translate_samplers(
     ll:*const c_char, stage:*const c_char, json:*const c_char,
     out:*mut *mut u8, out_len:*mut usize, err:*mut c_char, err_len:usize,
-)->i32 {
+)->i32 { guarded!(-1, err, err_len, {
     let result=(|| -> Result<Vec<u8>,String> {
         if ll.is_null()||stage.is_null()||json.is_null()||out.is_null()||out_len.is_null(){return Err("null sampler argument".into())}
         let ll=CStr::from_ptr(ll).to_str().map_err(|e|e.to_string())?;
@@ -714,6 +768,7 @@ pub unsafe extern "C" fn nvmtl_translate_samplers(
         Ok(bytes)=>{let mut b=bytes.into_boxed_slice();*out=b.as_mut_ptr();*out_len=b.len();std::mem::forget(b);0}
         Err(e)=>{if !err.is_null()&&err_len>0{let n=e.len().min(err_len-1);std::ptr::copy_nonoverlapping(e.as_ptr(),err.cast(),n);*err.add(n)=0;}-1}
     }
+})
 }
 #[cfg(test)]
 mod pixel_sampler_checks {

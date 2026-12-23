@@ -4,6 +4,8 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 export PATH=$X/host/bin:$PATH
 export PKG_CONFIG_LIBDIR=$X/prefix/lib/pkgconfig:$X/sdk-pc
+# futex.c needs macOS 14.4 (os_sync_wait_on_address); below that its calls are NULL weak symbols. See BUILD.md.
+export MACOSX_DEPLOYMENT_TARGET=14.4
 MIN=$MACOSX_DEPLOYMENT_TARGET
 printf "[binaries]\ncmake = 'false'\nllvm-config = 'false'\n" > $X/native-target.ini
 rm -rf $X/mesa/build

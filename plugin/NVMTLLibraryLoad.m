@@ -18,6 +18,8 @@
 #include <fcntl.h>
 #include <time.h>
 #include <os/lock.h>   // <wtl>
+#include "nvmtl_cache_file.h"
+int nvmtl_vk_lost(void);
 extern char **environ;
 
 void nvlog(const char *fmt, ...);
@@ -222,6 +224,35 @@ static void nvmtl_cache_touch(NSString *path) {
     if (first) [touched addObject:p];
     os_unfair_lock_unlock(&lock);
     if (first) nvmtl_cache_io(^{ utimes(p.fileSystemRepresentation, NULL); });
+}
+
+// ---- cache files that prove they are whole (nvmtl_cache_file.h) ----
+// Every translated-shader entry is written as payload+footer and read back only when the footer agrees, so a torn,
+// truncated or older-format file is a miss (and is removed), never a shader. Nothing is persisted once the device is lost
+// in this process: what was translated while the GPU was dying is not evidence of anything.
+static _Atomic unsigned long gCacheRefused, gCacheSkippedLost;
+static NSData *nvmtl_cache_read(NSString *path) {
+    if (!path) return nil;
+    size_t n = 0; nvmtl_cf_status st = NVMTL_CF_MISSING;
+    uint8_t *b = nvmtl_cf_read(path.fileSystemRepresentation, &n, &st);
+    if (!b) {
+        if (st != NVMTL_CF_MISSING) {
+            unsigned long k = atomic_fetch_add(&gCacheRefused, 1) + 1;
+            if (!(k & (k - 1))) nvlog("shader cache: refused and removed %s: %s [%lu refused so far]", path.lastPathComponent.UTF8String, nvmtl_cf_why(st), k);
+        }
+        return nil;
+    }
+    return [NSData dataWithBytesNoCopy:b length:n freeWhenDone:YES];
+}
+// 0 on success, else the errno (or -1 when the device was lost and nothing was written)
+static int nvmtl_cache_write(NSString *path, NSData *d) {
+    if (!path || !d) return EINVAL;
+    if (nvmtl_vk_lost()) {
+        unsigned long k = atomic_fetch_add(&gCacheSkippedLost, 1) + 1;
+        if (!(k & (k - 1))) nvlog("shader cache: not writing %s - the device is lost in this process [%lu skipped]", path.lastPathComponent.UTF8String, k);
+        return -1;
+    }
+    return nvmtl_cf_write(path.fileSystemRepresentation, d.bytes, d.length);
 }
 // One line after the first 500 function-constant lookups and every 2000 after: a boot log then shows whether the
 // process (WindowServer above all) is translating or reading. Disk hits are the hits the memo did not serve.
@@ -958,7 +989,7 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
     if (air.length >= 20 && *(const uint32_t *)air.bytes == 0x07230203u) return air;
         uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         NSString *spvp = nvmtl_spvcache_path(air, stage);
-        NSData *spvData = getenv("NVMTL_SPVCACHE_OFF") ? nil : [NSData dataWithContentsOfFile:spvp];
+        NSData *spvData = getenv("NVMTL_SPVCACHE_OFF") ? nil : nvmtl_cache_read(spvp);
         int hit = spvData.length >= 20 && *(const uint32_t *)spvData.bytes == 0x07230203u;
         uint8_t *spv = NULL; size_t spvn = 0; char err[512] = { 0 };
         if (hit) { gSpvHit++; nvmtl_cache_touch(spvp); }   // <wtl>
@@ -972,13 +1003,13 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
             if (spvp) {
                 NSData *stored = [spvData copy]; NSString *file = [spvp copy];
                 nvmtl_cache_io(^{
-                    NSError *werr = nil;
-                    if ([stored writeToFile:file options:NSDataWritingAtomic error:&werr]) {
+                    const int werr = nvmtl_cache_write(file, stored);
+                    if (werr == 0) {
                         gSpvStored++;
-                        atomic_fetch_add_explicit(&gSpvAdded, (unsigned long long)stored.length, memory_order_relaxed);
-                    } else {
+                        atomic_fetch_add_explicit(&gSpvAdded, (unsigned long long)(stored.length + NVMTL_CF_FOOTER), memory_order_relaxed);
+                    } else if (werr > 0) {
                         nvlog("spvcache: STORE FAILED %s (%zu bytes): %s", file.lastPathComponent.UTF8String,
-                              (size_t)stored.length, werr.localizedDescription.UTF8String ?: "?");
+                              (size_t)stored.length, strerror(werr));
                     }
                 });
             }
@@ -1374,7 +1405,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
     const BOOL fcCacheOn = !getenv("NVMTL_FCCACHE_OFF");
     NSData *hit = fcCacheOn ? [nvmtl_memo() objectForKey:memoKey] : nil;
     if (hit) { gFcHit++; gFcMemoHit++; nvmtl_cache_touch(path); nvmtl_fc_note_lookup(); return hit; }   // keep the trimmer's age order (<wtl> off the caller)
-    if (fcCacheOn && path) hit = [NSData dataWithContentsOfFile:path];
+    if (fcCacheOn && path) hit = nvmtl_cache_read(path);
     // </wtl>
     uint32_t magic = 0;
     if (hit.length >= 20 && hit.length % 4 == 0) {
@@ -1395,7 +1426,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
         // <wtl>
         if (path) {
             NSData *stored = [result copy]; NSString *file = [path copy];
-            nvmtl_cache_io(^{ if ([stored writeToFile:file atomically:YES]) gFcStored++; });
+            nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gFcStored++; });
         }
         // </wtl>
         if (fcCacheOn && nvmtl_is_spirv(result)) [nvmtl_memo() setObject:result forKey:memoKey cost:result.length];   // <wtl>
@@ -1458,7 +1489,7 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
     if (useCache) {
         NSData *mem = [nvmtl_memo() objectForKey:memoKey];
         if (mem) { ++gRfHit; nvmtl_cache_touch(path); return mem; }   // <wtl>
-        NSData *hit = path ? [NSData dataWithContentsOfFile:path] : nil;
+        NSData *hit = nvmtl_cache_read(path);
         id obj = hit.length ? [NSJSONSerialization JSONObjectWithData:hit options:0 error:NULL] : nil;
         if ([obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) {
             unsigned long hn = ++gRfHit; nvmtl_cache_touch(path);   // <wtl>
@@ -1478,7 +1509,7 @@ static NSData *nvmtl_reflect_air_cached(NVMTLFunction *function, NSString *ll, N
     // <wtl>
     if (path && [obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) {
         NSData *stored = [d copy]; NSString *file = [path copy];
-        nvmtl_cache_io(^{ if ([stored writeToFile:file atomically:YES]) gRfStored++; });
+        nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gRfStored++; });
     }
     // </wtl>
     if (useCache && [obj isKindOfClass:[NSDictionary class]] && [(NSDictionary *)obj count]) [nvmtl_memo() setObject:d forKey:memoKey cost:d.length];   // <wtl>
@@ -1506,7 +1537,7 @@ static NSData *nvmtl_translate_link_cached(NSString *ll, NSString *stage, const 
     free(ord);
     NSString *path = nvmtl_spvcache_path(key, @"lk1");
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    NSData *hit = (getenv("NVMTL_LINKCACHE_OFF") || getenv("NVMTL_FCCACHE_OFF")) ? nil : [NSData dataWithContentsOfFile:path];
+    NSData *hit = (getenv("NVMTL_LINKCACHE_OFF") || getenv("NVMTL_FCCACHE_OFF")) ? nil : nvmtl_cache_read(path);
     uint32_t magic = 0;
     if (hit.length >= 20 && hit.length % 4 == 0) {
         memcpy(&magic, hit.bytes, 4);
@@ -1522,7 +1553,7 @@ static NSData *nvmtl_translate_link_cached(NSString *ll, NSString *stage, const 
     // <wtl>
     if (result && path) {
         NSData *stored = [result copy]; NSString *file = [path copy];
-        nvmtl_cache_io(^{ if ([stored writeToFile:file atomically:YES]) gLkStored++; });
+        nvmtl_cache_io(^{ if (nvmtl_cache_write(file, stored) == 0) gLkStored++; });
     }
     // </wtl>
     if (!(mn & (mn - 1))) nvlog("link cache: miss %lu B %.2f ms [%lu hit, %lu miss, %lu stored]", (unsigned long)result.length,
@@ -1949,11 +1980,11 @@ NSData *nvmtl_translate_variant(NVMTLFunction *fn, NSDictionary *states, NSDicti
     NSString *memoKey=path ?: nvmtl_spvcache_memo_key_air(airDigest,json,@"variant1");   // no cache folder: the memo still serves this process
     NSData *mem=[nvmtl_memo() objectForKey:memoKey];
     if(mem){nvmtl_cache_touch(path);return mem;}
-    NSData *hit=path?[NSData dataWithContentsOfFile:path]:nil;uint32_t magic=0;
+    NSData *hit=nvmtl_cache_read(path);uint32_t magic=0;
     if(hit.length>=20 && hit.length%4==0){memcpy(&magic,hit.bytes,4);if(magic==0x07230203){[nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];nvlog("variant cache: hit %s",fn->_fname.UTF8String);return hit;}}
     NSData *result=nvmtl_translate_variant_uncached(fn,states,tgLen,err);
     if(result){if(nvmtl_is_spirv(result))[nvmtl_memo() setObject:result forKey:memoKey cost:result.length];NSData *keep=[result copy];NSString *file=[path copy],*entry=[fn->_fname copy];
-        nvmtl_cache_io(^{BOOL stored=file&&[keep writeToFile:file atomically:YES];nvlog("variant cache: miss %s stored=%d",entry.UTF8String,stored);});}
+        nvmtl_cache_io(^{BOOL stored=file&&nvmtl_cache_write(file,keep)==0;nvlog("variant cache: miss %s stored=%d",entry.UTF8String,stored);});}
     // </wtl>
     return result;
 }
@@ -1975,7 +2006,7 @@ NSData *nvmtl_translate_samplers(NVMTLFunction *fn, NSDictionary *states, uint32
     if(memoKey){
         NSData *mem=[nvmtl_memo() objectForKey:memoKey];
         if(mem){nvmtl_cache_touch(path);return mem;}
-        NSData *hit=path?[NSData dataWithContentsOfFile:path]:nil;
+        NSData *hit=nvmtl_cache_read(path);
         if(nvmtl_is_spirv(hit)){[nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];return hit;}
     }
     // </wtl>
@@ -1983,7 +2014,7 @@ NSData *nvmtl_translate_samplers(NVMTLFunction *fn, NSDictionary *states, uint32
     if(xlate_sampler(fn->_air.UTF8String,fn->_stage.UTF8String,s.UTF8String,&out,&len,e,sizeof e)) {if(err)*err=@(e);return nil;}
     // <wtl>
     NSData *data=[NSData dataWithBytes:out length:len];xlate_free(out,len);
-    if(memoKey && nvmtl_is_spirv(data)){[nvmtl_memo() setObject:data forKey:memoKey cost:data.length];if(path){NSData *keep=[data copy];NSString *file=[path copy];nvmtl_cache_io(^{[keep writeToFile:file atomically:YES];});}}
+    if(memoKey && nvmtl_is_spirv(data)){[nvmtl_memo() setObject:data forKey:memoKey cost:data.length];if(path){NSData *keep=[data copy];NSString *file=[path copy];nvmtl_cache_io(^{(void)nvmtl_cache_write(file,keep);});}}
     // </wtl>
     return data;
 }

@@ -1,0 +1,2 @@
+# patches must stay LF so that git apply works on any checkout
+userland/patches/*.patch -text

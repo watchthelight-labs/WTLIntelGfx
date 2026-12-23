@@ -1076,6 +1076,8 @@ static int nvmtl_vk_initialize(void)
 }
 static pthread_once_t g_vk_once = PTHREAD_ONCE_INIT;
 static void nvmtl_vk_initialize_once(void) { (void)nvmtl_vk_initialize(); }
+/* 1 once the backend is down in this process: a failed submit or fence wait disabled it, or it never started. */
+int nvmtl_vk_lost(void) { return atomic_load(&g_state) == -1; }
 int nvmtl_vk_init(void) {
     pthread_once(&g_vk_once, nvmtl_vk_initialize_once);
     return g_state == 1 ? 0 : -1;
@@ -3345,6 +3347,8 @@ static void nvmtl_self_tex_barrier(nvk_cmdbuf *c)
 {
     // A draw that samples its own pass's attachment must see the earlier draws: Intel's render cache is not coherent
     // with the sampler, so without this WindowServer's software cursor read stale display pixels (a square trail).
+    // Only with framebuffer fetch: a barrier inside a render pass needs the self-dependency that only those passes
+    // declare. WindowServer has fetch off unless NVMTL_FBFETCH_WS=1, so by default it relies on the self-read snapshot.
     if (!c->self_tex || !c->in_rp || !nvmtl_fbfetch_on()) return;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

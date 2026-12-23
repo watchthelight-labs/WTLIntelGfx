@@ -28,6 +28,8 @@ BSD-2. Each folder keeps the licence of the code it came from:
                                              (MIT, BSD-2, PolyForm Noncommercial
                                              for the NullMoth dma-buf files)
   plugin/                                    PolyForm Noncommercial 1.0.0
+  tests/plugin/cache_file_test.c             PolyForm Noncommercial 1.0.0 (NullMoth's
+                                             tools/test_cache_file.c)
   kexts/XeGfxAccel/, kexts/XeGfxAGDC/,       PolyForm Noncommercial 1.0.0
   kexts/NMIntelFB/
   userland/ scripts, tools, docs             BSD 2-Clause, written for XeGfx

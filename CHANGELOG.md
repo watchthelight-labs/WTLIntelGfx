@@ -99,6 +99,43 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   built or run on a Mac, because it needs libdrm headers.
 - README says which folders were written for XeGfx, which are NullMoth's driver changed for Intel, and which come from
   other projects.
+- Metal plugin: presents run on a serial queue named `nvmtl.present`, not inline when a command buffer retires.
+  `-[CAMetalDrawable present]` takes the layer lock that `nextDrawable` holds, and the Metal HUD waits inside
+  `nextDrawable` for a command buffer queued behind the presenting one, so the two deadlocked. A present can now
+  run after the completion handler. `NVMTL_PRESENT_INLINE=1` brings the old loop back. Port of NullMoth's 3e8efa30.
+  Not compiled.
+- Metal plugin: the trace ID of a command buffer or encoder is taken under a private lock, not `@synchronized` on the
+  app's object. An app that holds that lock while it waits for the scheduled handler no longer hangs against the
+  Metal HUD. Port of NullMoth's be6875d9. Not compiled.
+- Metal plugin: shader cache entries end in a 16 byte footer (length and hash) and are written to a temporary file,
+  flushed, then renamed. A file that fails the check is removed and translated again, so an entry written by an
+  older build is translated once more after the update. Nothing is written once the Vulkan backend is down in the
+  process. Port of NullMoth's ed74be03. Not compiled.
+- Translator: a panic in any of the wrapper's 19 exported functions returns the failure value and a message in
+  the error buffer, and no longer aborts the host process. Hand port of the guard in NullMoth's f9e3dd03.
+  The crate was not compiled here, because its dependencies cannot be fetched.
+- Userland patches: `.gitattributes` keeps the four patches as LF, so a checkout with `core.autocrlf=true` no longer
+  breaks `git apply` and `patch`, and the 14 lines of binary clangd cache files at the start of `libdrm-xegfx.patch`
+  are gone. `userland/tests/check_patches.sh` checks both. Host tests only, not run on a Mac.
+- libdrm-xegfx: a stand-in for a descriptor number the kernel hands out again is replaced, not kept, so the table no
+  longer grows and an old entry no longer answers for a new pipe. A sync stand-in remembers the node of its DRM file
+  and skips `SYNCOBJ_DESTROY` when the number now names another file. Unknown ioctls on a dma-buf stand-in answer
+  ENOTTY before the argument is read, and a NULL argument for the two sync_file requests gives EFAULT. The IOKit
+  service is opened with `MACH_PORT_NULL`, not `kIOMainPortDefault` (macOS 12 and later, but libdrm is built for
+  11.0). Host test `xegfx_efd_test`, not run on a Mac.
+- `userland/build_mesa.sh` builds for macOS 14.4 as BUILD.md says. With the old default of 11.0 the futex code called
+  `os_sync_wait_on_address`, which is NULL before 14.4. `userland/tests/check_build_scripts.sh` checks both scripts.
+  Not run on a Mac.
+- harness (`score.py`): `out/` is created before the JSON and licence files are written, the `shim/fbsd` links are
+  made only after the arguments are parsed (so `--help` leaves nothing behind), the licence gate reads only the
+  dependency files of the current run, and an SPDX expression such as `GPL-2.0 AND MIT` counts as GPL-bound.
+  `harness/test_score.py` covers these. `.gitignore` lists Python caches.
+- Metal plugin: `commit()` on Intel waits only until the GPU work is done, not for the completed handlers, and does
+  not wait at all for a buffer that waits for an event. Before, a handler that committed again, or a buffer waiting
+  for an event that a later commit signals, hung the thread. The `xe-live` blur dump unlinks its `/tmp` name first and
+  opens it with `O_EXCL` and `O_NOFOLLOW`, so a link placed there cannot make WindowServer write to another file. The
+  Intel Metal device name comes from a PCI device of the display class, not from the first Intel device with a model
+  property. Not compiled, not run on hardware.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 

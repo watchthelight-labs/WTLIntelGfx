@@ -59,7 +59,7 @@ Cflags:
 ## Minimum macOS target
 
 - `-mmacosx-version-min=11.0` compiles and links (log kept as `logs/mesa-min11.0.log`), but the binary is not correct there: the patch's futex code in `src/util/futex.c` calls `os_sync_wait_on_address`, `os_sync_wait_on_address_with_timeout`, `os_sync_wake_by_address_any/all`, which are macOS 14.4 API and get weak-linked, so they would be NULL calls on older systems. `intel_measure.c` also uses `mkfifoat` (13.0, only with `INTEL_MEASURE`).
-- Shipped build: Mesa at 14.4 (`minos 14.4`, no `-Wunguarded-availability` warnings left), libdrm at 11.0 (`minos 11.0`, no newer API used). Going below 14.4 would need a runtime fallback in `futex.c` (for example `__ulock_wait`, private API), not done.
+- Shipped build: Mesa at 14.4 (`minos 14.4`, no `-Wunguarded-availability` warnings left), libdrm at 11.0 (`minos 11.0`, no newer API used). Going below 14.4 would need a runtime fallback in `futex.c` (for example `__ulock_wait`, private API), not done. `build_mesa.sh` sets 14.4 itself; `env.sh` keeps 11.0 as the default for libdrm. `patches/libdrm-xegfx.patch` opens the IOKit service with `MACH_PORT_NULL` instead of `kIOMainPortDefault` (macOS 12), so libdrm stays at 11.0.
 
 ## Outputs
 

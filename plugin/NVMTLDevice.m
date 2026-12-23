@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+#import "nvmtl_pci_class.h"   // <wtl>
 #include <unistd.h>
 #include <stdint.h>
 #include <vulkan/vulkan_core.h>
@@ -686,12 +687,16 @@ static NSString *nvmtl_intel_model(void)
             if (model) continue;
             CFTypeRef v = IORegistryEntryCreateCFProperty(s, CFSTR("vendor-id"), kCFAllocatorDefault, 0);
             CFTypeRef m = IORegistryEntryCreateCFProperty(s, CFSTR("model"), kCFAllocatorDefault, 0);
+            CFTypeRef c = IORegistryEntryCreateCFProperty(s, CFSTR("class-code"), kCFAllocatorDefault, 0);   // <wtl> the GPU, not Wi-Fi or the PCH
+            uint32_t cc = 0;
+            if (c && CFGetTypeID(c) == CFDataGetTypeID() && CFDataGetLength(c) >= 4) CFDataGetBytes(c, CFRangeMake(0, 4), (UInt8 *)&cc);
             if (v && m && CFGetTypeID(v) == CFDataGetTypeID() && CFDataGetLength(v) >= 2 && CFGetTypeID(m) == CFDataGetTypeID() &&
-                *(const uint16_t *)CFDataGetBytePtr(v) == 0x8086 && CFDataGetLength(m) > 1)
+                *(const uint16_t *)CFDataGetBytePtr(v) == 0x8086 && CFDataGetLength(m) > 1 && nvmtl_pci_class_is_display(cc))
                 model = [[NSString alloc] initWithBytes:CFDataGetBytePtr(m) length:strnlen((const char *)CFDataGetBytePtr(m), CFDataGetLength(m))
                                                encoding:NSUTF8StringEncoding];
             if (v) CFRelease(v);
             if (m) CFRelease(m);
+            if (c) CFRelease(c);
         }
         IOObjectRelease(it);
     });

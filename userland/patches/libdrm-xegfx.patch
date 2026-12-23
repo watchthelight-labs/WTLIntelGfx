@@ -1,17 +1,3 @@
-Binary files a/.cache/clangd/index/drm_fourcc.h.0FA58D712699A3D6.idx and b/.cache/clangd/index/drm_fourcc.h.0FA58D712699A3D6.idx differ
-Binary files a/.cache/clangd/index/drm_mode.h.9DBDE13BAA631A31.idx and b/.cache/clangd/index/drm_mode.h.9DBDE13BAA631A31.idx differ
-Binary files a/.cache/clangd/index/drm.h.3762F800DCA780F3.idx and b/.cache/clangd/index/drm.h.3762F800DCA780F3.idx differ
-Binary files a/.cache/clangd/index/libdrm_macros.h.40BEC22FB8B62D9D.idx and b/.cache/clangd/index/libdrm_macros.h.40BEC22FB8B62D9D.idx differ
-Binary files a/.cache/clangd/index/util_math.h.25BE75C4E144FC88.idx and b/.cache/clangd/index/util_math.h.25BE75C4E144FC88.idx differ
-Binary files a/.cache/clangd/index/xf86drm.c.A773A71575114901.idx and b/.cache/clangd/index/xf86drm.c.A773A71575114901.idx differ
-Binary files a/.cache/clangd/index/xf86drm.h.65C8A709972A256B.idx and b/.cache/clangd/index/xf86drm.h.65C8A709972A256B.idx differ
-Binary files a/.cache/clangd/index/xf86drmHash.c.4BAA2C53231D4536.idx and b/.cache/clangd/index/xf86drmHash.c.4BAA2C53231D4536.idx differ
-Binary files a/.cache/clangd/index/xf86drmHash.h.2819954D7F225718.idx and b/.cache/clangd/index/xf86drmHash.h.2819954D7F225718.idx differ
-Binary files a/.cache/clangd/index/xf86drmMode.c.F8E563ABDDB9C472.idx and b/.cache/clangd/index/xf86drmMode.c.F8E563ABDDB9C472.idx differ
-Binary files a/.cache/clangd/index/xf86drmMode.h.F92203F97D179002.idx and b/.cache/clangd/index/xf86drmMode.h.F92203F97D179002.idx differ
-Binary files a/.cache/clangd/index/xf86drmRandom.c.7E40309B56B97248.idx and b/.cache/clangd/index/xf86drmRandom.c.7E40309B56B97248.idx differ
-Binary files a/.cache/clangd/index/xf86drmRandom.h.E128EE5F6F5A37D8.idx and b/.cache/clangd/index/xf86drmRandom.h.E128EE5F6F5A37D8.idx differ
-Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx differ
 --- a/meson.build
 +++ b/meson.build
 @@ -244,7 +244,7 @@
@@ -41,7 +27,7 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
    kwargs : libdrm_kw,
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,398 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + *
@@ -97,6 +83,7 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
 +    ino_t ino;
 +    int kind;
 +    int drm_fd;
++    dev_t drm_rdev;     /* of drm_fd when the entry was made: the number may name another open since */
 +    uint32_t handle;    /* GEM handle for a dma-buf, syncobj otherwise */
 +};
 +
@@ -115,7 +102,7 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
 +
 +static void conn_open(void)
 +{
-+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("NMXAccel"));
++    io_service_t svc = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("NMXAccel"));
 +
 +    if (svc) {
 +        if (IOServiceOpen(svc, mach_task_self(), 0x58474452u, &xg_conn) != KERN_SUCCESS)
@@ -197,10 +184,12 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
 +    return fstat(e->fd, &st) == 0 && S_ISFIFO(st.st_mode) && st.st_dev == e->dev && st.st_ino == e->ino;
 +}
 +
-+/* with xg_lock held: forget entry i, and its syncobj */
++/* with xg_lock held: forget entry i, and its syncobj unless its DRM file is gone (the syncobj went with it) */
 +static void drop(int i)
 +{
-+    if (xg_tab[i].kind != XG_DMABUF)
++    struct stat st;
++
++    if (xg_tab[i].kind != XG_DMABUF && fstat(xg_tab[i].drm_fd, &st) == 0 && st.st_rdev == xg_tab[i].drm_rdev)
 +        syncobj_destroy(xg_tab[i].drm_fd, xg_tab[i].handle);
 +    xg_tab[i] = xg_tab[--xg_n];
 +}
@@ -222,10 +211,14 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
 +    e.fd = p[0];
 +    e.dev = st.st_dev;
 +    e.ino = st.st_ino;
++    e.drm_rdev = fstat(drm_fd, &st) == 0 ? st.st_rdev : 0;
 +    pthread_mutex_lock(&xg_lock);
-+    /* stand-ins the caller has closed since: their numbers now name something else, or nothing */
++    /*
++     * stand-ins the caller has closed since: their numbers now name something else, or nothing. The kernel has just
++     * handed out e.fd, so an entry for that number is closed too, whatever its inode says (XNU recycles those).
++     */
 +    for (i = xg_n - 1; i >= 0; i--)
-+        if (!still_ours(&xg_tab[i]))
++        if (xg_tab[i].fd == e.fd || !still_ours(&xg_tab[i]))
 +            drop(i);
 +    if (xg_n == xg_cap) {
 +        int cap = xg_cap ? 2 * xg_cap : 64;
@@ -307,8 +300,11 @@ Binary files a/.cache/clangd/index/xf86drmSL.c.01FFD38FA21452E2.idx and b/.cache
 +    uint32_t h;
 +    int fd;
 +
-+    if (e->kind != XG_DMABUF)
++    if (e->kind != XG_DMABUF || (request != XG_DMA_BUF_IOCTL_EXPORT_SYNC_FILE &&
++        request != XG_DMA_BUF_IOCTL_IMPORT_SYNC_FILE))
 +        return fail(ENOTTY);
++    if (a == NULL)
++        return fail(EFAULT);
 +    if ((a->flags & ~XG_DMA_BUF_SYNC_RW) != 0 || (a->flags & XG_DMA_BUF_SYNC_RW) == 0)
 +        return fail(EINVAL);
 +    f.flags = a->flags;

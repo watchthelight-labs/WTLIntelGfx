@@ -202,7 +202,51 @@ def flags(mod):
 OBJ = None
 
 
-PERMISSIVE = ("MIT", "BSD", "X11", "ISC", "Apache", "Zlib", "curl", "Linux-OpenIB")
+def spdx_gpl_only(expr):
+    """An SPDX expression ties us to the GPL when every OR alternative has a GPL term (with AND all terms apply, so
+    one GPL term is enough); 'GPL WITH Linux-syscall-note' is the userspace exception and does not count."""
+    toks = re.findall(r"\(|\)|[^\s()]+", expr)
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]].upper() if pos[0] < len(toks) else None
+
+    def take():
+        if pos[0] >= len(toks):
+            return None
+        pos[0] += 1
+        return toks[pos[0] - 1]
+
+    def term():
+        t = take()
+        if t is None:  # a cut-off expression: assume the GPL, as the gate fails closed
+            return True
+        if t == "(":
+            r = alt()
+            if peek() == ")":
+                take()
+            return r
+        r = "GPL" in t.upper()
+        if peek() == "WITH":
+            take()
+            r = r and "linux-syscall-note" not in (take() or "").lower()
+        return r
+
+    def conj():
+        r = term()
+        while peek() == "AND":
+            take()
+            r = term() or r
+        return r
+
+    def alt():
+        r = conj()
+        while peek() == "OR":
+            take()
+            r = conj() and r
+        return r
+
+    return alt() if toks else False
 
 
 def gpl_only(path):
@@ -213,14 +257,17 @@ def gpl_only(path):
         return False
     m = re.search(r"SPDX-License-Identifier:\s*(.+)", head)
     if m:
-        expr = m.group(1).strip().rstrip("*/ ").strip()
-        return "GPL" in expr and "Linux-syscall-note" not in expr and not any(k in expr for k in PERMISSIVE)
+        return spdx_gpl_only(m.group(1).strip().rstrip("*/ ").strip())
     return "GNU General Public License" in head and not re.search(r"\b(MIT|BSD|dual)\b", head, re.I)
 
 
 def licence_gate(jobs):
     files = {p for _, p in jobs}
-    for d in glob.glob(os.path.join(OBJ, "*", "*.o.d")):
+    # only the dependency files of the objects built in this run: an older one can name a source that is excluded now
+    for mod, path in jobs:
+        d = os.path.join(OBJ, mod, os.path.basename(path) + ".o.d")
+        if not os.path.exists(d):
+            continue
         for tok in open(d).read().replace("\\\n", " ").split()[1:]:
             if tok.endswith((".h", ".c")):
                 files.add(os.path.normpath(tok))
@@ -236,6 +283,8 @@ def compile_one(args):
     if OBJ:
         o = os.path.join(OBJ, mod, os.path.basename(path) + ".o")
         os.makedirs(os.path.dirname(o), exist_ok=True)
+        if os.path.exists(o + ".d"):  # a failed compile must not leave the last run's file for the licence gate
+            os.remove(o + ".d")
         out = ["-c", "-o", o, "-MD", "-MF", o + ".d"]
     fl = flags(mod)
     if mod == "shim":  # our own code: real warnings
@@ -257,13 +306,15 @@ def ensure_links():
 
 
 def main():
-    ensure_links()
     ap = argparse.ArgumentParser()
     ap.add_argument("--mods", default="shim,kern,lkpi,drm,dmabuf,ttm,i915")
     ap.add_argument("--obj", action="store_true", help="build objects in out/obj and list undefined symbols")
     ap.add_argument("--one", help="compile one shim source (shim flags, all errors shown) into out/one/; for parallel work")
     ap.add_argument("--json", default=os.path.join(ROOT, "out/score.json"))
     a = ap.parse_args()
+    ensure_links()
+    os.makedirs(os.path.join(ROOT, "out"), exist_ok=True)  # absent in a fresh checkout (gitignored)
+    os.makedirs(os.path.dirname(os.path.abspath(a.json)), exist_ok=True)
     if a.one:
         src = os.path.abspath(a.one)
         o = os.path.join(ROOT, "out/one", os.path.basename(src) + ".o")
