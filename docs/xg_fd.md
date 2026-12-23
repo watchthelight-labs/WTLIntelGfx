@@ -62,17 +62,20 @@ with a log line rather than freed under a live file.
 ## File descriptors
 
 XNU has no KPI that installs a file in a process's descriptor table. Descriptors that LinuxKPI hands out
-(`get_unused_fd_flags`, `fd_install`, dma-buf and sync_file export) therefore live in a private table per XNU pid.
+(`get_unused_fd_flags`, `fd_install`) therefore live in a private table per XNU pid. Today only a syncobj export makes
+one; dma-buf and sync_file export are refused.
 Numbers start at `XG_FD_BASE` (0x40000000), far above any real descriptor, so a `close(2)` on one from userspace is
 a harmless `EBADF` and never closes another file. They mean something only to XeGfx ioctls of the same process:
 `fget`, `fget_unlocked`, `fdclose`, `finstall` and `falloc_caps` all work on that table. A table is closed (every
-file dropped) when the last device instance its process opened is closed. Rights (`cap_rights_t`) are not checked
-and `O_CLOEXEC` is ignored.
+file dropped) when the last device instance its process opened is closed and no ioctl by number of the process
+(`xg_fd_remote_ioctl`) runs any more. Rights (`cap_rights_t`) are not checked and `O_CLOEXEC` is ignored.
 
 Consequences for userspace (the Mesa side): such a descriptor cannot be `close`d, `dup`ed, `mmap`ed, polled or sent
 to another process with real syscalls. The XeGfx userspace layer needs an ioctl to close one, and buffer sharing
 between processes needs another channel (IOSurface or a global handle), not dma-buf fds. A forked child gets its
-own empty table.
+own empty table. Known gap: when a child only uses the node it inherited, nothing closes its table until a process
+with the same pid has opened a node and closed it again. When the opener ends and a child keeps the node, the
+opener's table stays as long as the node, and a new process with the opener's pid finds it.
 
 ## What is stubbed or limited
 

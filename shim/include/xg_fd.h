@@ -65,7 +65,10 @@ struct thread;
 struct file;
 struct selinfo;
 
-/* held file of an open device instance, for the mmap ioctl path (the caller fdrops it) */
+/*
+ * held file of an open device instance, for the mmap ioctl path (the caller fdrops it). With a pid other than
+ * XG_FD_ANYPID the process's descriptor table is held too, and only xg_fd_dev_ioctl knows how to let go of it.
+ */
 int	xg_fd_inst_fget(int inst, int pid, struct file **fpp);
 /* a private eventfd descriptor in the calling process's table */
 int	xg_fd_eventfd_create(struct thread *td, unsigned int initval, int flags, int *fdp);

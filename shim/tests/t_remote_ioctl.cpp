@@ -4,11 +4,12 @@
  * between the check and the use can sleep for as long as the caller likes (its page can come from a slow file), and by
  * then the number can belong to another process: the owner has to count where the file is taken. ioctl(2) on the node
  * itself has no such rule, a child may use a descriptor it inherited. The call by number holds no descriptor, so the
- * node can also be closed while it runs, and a close ends all mappings of the node: none may be left afterwards.
+ * node can also be closed while it runs, and a close ends all mappings of the node: none may be left afterwards. The
+ * call counts as a user of its process's descriptor table (t_fd_table has the real one) and gives that back.
  */
 // extract: shim/src/xnu/xg_fd.cpp xg_fd_minor xg_fd_makedev xg_fd_inst_of
 // extract: shim/src/fbsd/xg_fd.c xg_fd_inst_fget xg_fd_inst_owner xg_fd_sync_nonblock xg_fd_inst_has xg_fd_dev_ioctl
-// extract: shim/src/fbsd/xg_fd.c xg_fd_dev_close
+// extract: shim/src/fbsd/xg_fd.c xg_fd_tbl_rele xg_fd_dev_close
 // extract: shim/src/xnu/xg_fd.cpp xg_fd_d_ioctl xg_fd_remote_ioctl
 #include <cerrno>
 #include <cstdint>
@@ -54,8 +55,10 @@ struct xg_fd_cdev;
 struct xg_fd_tbl { int ft_devrefs; };
 struct xg_fd_inst { int xi_state, xi_pid; struct file *xi_fp; struct xg_fd_cdev *xi_cdev; };
 static struct xg_fd_inst xg_fd_insts[XG_FD_NINST];
-static struct xg_fd_tbl *xg_fd_tbl_find(int) { return nullptr; }
+static struct xg_fd_tbl tables[301];	/* by pid */
+static struct xg_fd_tbl *xg_fd_tbl_find(int pid) { return &tables[pid]; }
 static void xg_fd_tbl_close(struct xg_fd_tbl *, struct thread *) {}
+static struct xg_fd_tbl *xg_fd_tbl_rele(int pid);
 static void xg_fd_cdev_rele(struct xg_fd_cdev *) {}
 #define LIST_REMOVE(e, field) ((void)0)
 
@@ -148,9 +151,24 @@ open_as(int who, struct file *fp)
 	node_close();
 	fp->f_count = 1;
 	xg_fd_insts[INST] = { XI_OPEN, who, fp, nullptr };
+	tables[who].ft_devrefs++;
 }
 static void close_then_victim_opens(void) { node_close(); open_as(VICTIM, &foreign); }
 static void close_then_reopen(void) { node_close(); open_as(ATTACKER, &own2); }
+
+/* nothing is locked or allocated, an open instance has the only reference to its file and to its opener's table, and
+ * only an open node has mappings */
+static void
+at_rest(void)
+{
+	CHECK(locked == 0 && bad_lock == 0 && allocs == 0 && after_free == 0);
+	for (struct file *fp : { &own, &own2, &foreign }) {
+		CHECK(fp->f_count == (xg_fd_insts[INST].xi_fp == fp));
+		CHECK(fp->maps == 0 || xg_fd_insts[INST].xi_fp == fp);
+	}
+	for (int who : { ATTACKER, VICTIM, CHILD })
+		CHECK(tables[who].ft_devrefs == (xg_fd_insts[INST].xi_state == XI_OPEN && xg_fd_insts[INST].xi_pid == who));
+}
 
 static int
 remote(int who, unsigned long cmd, void *arg)
@@ -160,13 +178,17 @@ remote(int who, unsigned long cmd, void *arg)
 	pid = who;
 	own.calls = own2.calls = foreign.calls = map_calls = copyins = 0;
 	error = xg_fd_remote_ioctl(XG_FD_INST_MINOR(INST, 3), cmd, (uintptr_t)arg);
-	CHECK(locked == 0 && bad_lock == 0 && allocs == 0 && after_free == 0);
-	/* the instance has the only reference to its file, and only an open node has mappings */
-	for (struct file *fp : { &own, &own2, &foreign }) {
-		CHECK(fp->f_count == (xg_fd_insts[INST].xi_fp == fp));
-		CHECK(fp->maps == 0 || xg_fd_insts[INST].xi_fp == fp);
-	}
+	at_rest();
 	return error;
+}
+
+/* a whole call by number, as another thread of the opener makes it */
+static int call_arg[256];
+static void
+call_maps(void)
+{
+	pid = ATTACKER;
+	xg_fd_remote_ioctl(XG_FD_INST_MINOR(INST, 3), CMD(IOC_IN | IOC_OUT, 'N', 1, 16), (uintptr_t)call_arg);
 }
 
 int
@@ -224,12 +246,25 @@ main(void)
 			others = nullptr;
 		}
 
+	/* and the other way round: a call that maps, at every moment of a close */
+	for (int n = 1; others == nullptr; n++) {
+		open_as(ATTACKER, &own);
+		others = call_maps;
+		turns = 0;
+		turn_at = n;
+		node_close();
+		at_rest();
+		CHECK(own.f_count == 0 && (n > 2 || others == nullptr));
+	}
+	others = nullptr;
+
 	/* ioctl(2) on the node: a child with an inherited descriptor is not the opener and still gets through */
 	open_as(ATTACKER, &own);
 	pid = CHILD;
 	own.calls = 0;
 	CHECK(xg_fd_d_ioctl(xg_fd_makedev(24, XG_FD_INST_MINOR(INST, 3)), small, (caddr_t)arg, 0, nullptr) == 0);
 	CHECK(own.calls == 1 && own.f_count == 1);
+	at_rest();
 
 	/* numbers outside the table and minors without an instance */
 	CHECK(xg_fd_remote_ioctl(3, small, (uintptr_t)arg) == EBADF);
