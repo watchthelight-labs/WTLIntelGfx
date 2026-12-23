@@ -95,7 +95,7 @@ xg_sched_spin_lock(volatile u_int *l)
 {
 	int en = ml_set_interrupts_enabled(0);
 
-	while (!atomic_cmpset_acq_int(l, 0, 1))
+	while (*l != 0 || !atomic_cmpset_acq_int(l, 0, 1))	/* a CPU that waits only reads */
 		cpu_spinwait();
 	return (en);
 }

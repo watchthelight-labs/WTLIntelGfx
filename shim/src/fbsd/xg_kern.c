@@ -63,7 +63,8 @@ static xg_lck_grp_t *xg_lck_grp;
 static void
 xg_spin_lock(volatile u_int *l)
 {
-	while (!atomic_cmpset_acq_int(l, 0, 1))
+	/* a CPU that waits only reads, so that it does not take the word away from the one that has the lock */
+	while (*l != 0 || !atomic_cmpset_acq_int(l, 0, 1))
 		cpu_spinwait();
 }
 
