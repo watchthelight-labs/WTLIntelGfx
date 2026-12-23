@@ -191,10 +191,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   thousands of threads, so any process that can open a render node could stop the Mac, and a long uptime could as well.
   A thread gives its entry back now when it leaves the driver, and kernel threads and timers do the same. At most 1,024
   threads of one process and 3,072 of all processes can be in the driver at the same time; the next one gets EAGAIN, on
-  which libdrm tries again. A thread that leaves with a lock keeps its entry, and the log says so once.
-  `sysctl debug.xegfx_threads` shows the counts. Host tests `t_td_table`, `t_td_threads`, `t_td_kthread`, `t_td_entry`
-  and `t_lock_owner`, not run on hardware. `tools/xgthreads.c` is the test for the Mac: 5,000 threads that call the
-  driver, then 2,000 that wait in it at once.
+  which libdrm tries again. A close and the driver's own threads wait instead. A thread that leaves with a lock keeps
+  its entry, and the log says so once. `sysctl debug.xegfx_threads` shows the counts. Host tests `t_td_table`,
+  `t_td_threads`, `t_td_kthread`, `t_td_entry` and `t_lock_owner`, not run on hardware. `tools/xgthreads.c` is the test
+  for the Mac: 5,000 threads that call the driver, then 2,000 that wait in it at once.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 
