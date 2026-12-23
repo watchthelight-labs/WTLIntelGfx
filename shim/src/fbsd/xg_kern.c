@@ -605,9 +605,9 @@ xg_kern_init(void)
 	proc0.p_pid = 0;
 	strlcpy(proc0.p_comm, "kernel", sizeof(proc0.p_comm));
 	for (int i = 0; i < mp_ncpus; i++) {
-		struct thread *td = xg_td_align(IOMallocZero(sizeof(*td) + 31));
+		struct thread *td = xg_td_make();
 
-		if (td == NULL)		/* no memory: 0 + 31 is rounded down to 0 */
+		if (td == NULL)
 			panic("xegfx: no memory for the interrupt shadows");
 		xg_td_setup(td, "interrupt");
 		/* preemption is off already, so its critical sections need no lock: the count never falls to 0 */

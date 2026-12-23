@@ -437,8 +437,8 @@ main(void)
 	char b[200];
 
 	xg_kern_init();
-	for (int i = 0; i < mp_ncpus; i++)
-		CHECK(((uintptr_t)xg_td_intr[i] & 31) == 0);
+	for (int i = 0; i < mp_ncpus; i++)	/* aligned, and with the part behind the struct thread */
+		CHECK(((uintptr_t)xg_td_intr[i] & 31) == 0 && XG_TD_CRIT(xg_td_intr[i]) != NULL);
 	mallocs = 0;
 	for (irq_always = 0; irq_always < 2; irq_always++) {
 		come_and_go();
