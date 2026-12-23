@@ -17,6 +17,7 @@
 #include <sys/callout.h>
 #include <sys/time.h>
 #include "xg_sched_xnu.h"
+#include "xg_td.h"
 
 sbintime_t xg_sbinuptime(void);
 void xg_lock_acquire(struct lock_object *lo);
@@ -82,6 +83,7 @@ xg_tq_worker(void *arg, int wr)
 	struct task *t;
 	int pending;
 
+	xg_td_enter(XG_TD_MUST);
 	free(arg, M_XGTQ);
 	mtx_lock(&tq->tq_mutex);
 	tq->tq_td[a.slot] = curthread;	/* tq_alive was counted by taskqueue_start_threads, before this thread existed */
@@ -105,6 +107,7 @@ xg_tq_worker(void *arg, int wr)
 	tq->tq_alive--;
 	cv_broadcast(&tq->tq_idle);
 	mtx_unlock(&tq->tq_mutex);
+	xg_td_leave();
 	thread_terminate(current_thread());
 }
 
@@ -291,6 +294,7 @@ xg_callout_run(void *p0, void *p1)
 	void *arg;
 	int flags, go;
 
+	xg_td_enter(XG_TD_MUST);	/* the threads of XNU's thread call pool come and go */
 	mtx_lock_spin(&xg_co_mtx);
 	while ((c = TAILQ_FIRST(&xg_co_q)) != NULL && c->c_time <= xg_sbinuptime()) {
 		TAILQ_REMOVE(&xg_co_q, c, c_links.tqe);
@@ -323,6 +327,7 @@ xg_callout_run(void *p0, void *p1)
 	if (c != NULL)
 		xg_callout_arm(c->c_time);
 	mtx_unlock_spin(&xg_co_mtx);
+	xg_td_leave();
 }
 
 void

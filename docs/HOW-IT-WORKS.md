@@ -22,7 +22,7 @@ Everything above the shim is someone else's code, compiled unchanged, on purpose
 
 Each area has its own design note in `docs/`:
 
-- **sched** (`xg_sched.md`): kernel threads on XNU threads, a thread registry so `curthread` works, `sched_pin` and critical sections on a spin lock (no CPU binding, it is not a public KPI), ck_epoch, kernel FPU sections.
+- **sched** (`xg_sched.md`): kernel threads on XNU threads, a FreeBSD `struct thread` for each XNU thread while it is in the driver (`curthread`), `sched_pin` and critical sections on a spin lock (no CPU binding, it is not a public KPI), ck_epoch, kernel FPU sections.
 - **vm** (`xg_vm.md`): real FreeBSD `vm_page` arrays, backed by IOKit allocations and kept in a pctrie. There is no direct map on macOS, so physical-to-virtual lookups go through the IOKit mappings the shim made. `kva_alloc` takes from a pageable reservation.
 - **pci** (`xg_pci.md`): a newbus tree (`root0`, `pcib0`, `pci0`) built over every IOPCIDevice, config space and BARs through IOPCIDevice, MSI through IOInterruptEventSource. LinuxKPI's `vgapci` and `drmn` attach to it the way they do on FreeBSD.
 - **dma** (`xg_dma.md`): `bus_dma` tags on IOKit memory, the stolen-memory probe, GTT entry points, ACPI notifiers, the backlight registry.

@@ -185,6 +185,31 @@ xg_lo_init(struct lock_object *lo, const char *name, int class, int recursable)
 	lo->lo_witness = NULL;
 }
 
+/*
+ * td_locks counts the mutexes and the exclusive sx and rw locks a thread owns, as on FreeBSD. Such a lock names its owner
+ * by the thread's shadow, so a thread that leaves the driver with one keeps the shadow (xg_sched_td_busy). Only the thread
+ * itself asks that, or the one that has its address after it ended, so nobody looks between the two steps of xg_own().
+ * Not counted: a shared lock, which names nobody, and a spin mutex, which is a critical section and shows in td_critnest.
+ */
+static int
+xg_own(volatile uintptr_t *c, uintptr_t unlocked, uintptr_t tid)
+{
+	if (!atomic_cmpset_acq_ptr(c, unlocked, tid))
+		return (0);
+	((struct thread *)tid)->td_locks++;
+	return (1);
+}
+
+/* tid has released a lock; owner is what the lock word said before, 0 when nobody had it */
+static void
+xg_disown(uintptr_t owner, uintptr_t tid)
+{
+	if (owner == tid)
+		((struct thread *)tid)->td_locks--;
+	else if (owner != 0)	/* lost when the owner counts at the same moment: then it keeps its shadow, no more */
+		atomic_subtract_int((volatile u_int *)&((struct thread *)owner)->td_locks, 1);
+}
+
 /* ---- mutexes ---- */
 void
 _mtx_init(volatile uintptr_t *c, const char *name, const char *type, int opts)
@@ -198,6 +223,11 @@ _mtx_init(volatile uintptr_t *c, const char *name, const char *type, int opts)
 void
 _mtx_destroy(volatile uintptr_t *c)
 {
+	uintptr_t tid = (uintptr_t)curthread;
+
+	/* the thread that holds a mutex may destroy it */
+	if ((mtxlock2mtx(c)->lock_object.lo_flags & LO_CLASSMASK) == XG_LC_MTX && (*c & ~MTX_FLAGMASK) == tid)
+		xg_disown(tid, tid);
 	*c = MTX_DESTROYED;
 }
 
@@ -216,7 +246,7 @@ __mtx_lock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
 	uintptr_t tid = (uintptr_t)curthread, v;
 	struct xg_spin s = { 0, 0, 0 };
 
-	if (atomic_cmpset_acq_ptr(c, MTX_UNOWNED, tid))
+	if (xg_own(c, MTX_UNOWNED, tid))
 		return;
 	if ((*c & ~MTX_FLAGMASK) == tid) {
 		if (!(m->lock_object.lo_flags & LO_RECURSABLE) && !(opts & MTX_RECURSE))
@@ -227,7 +257,7 @@ __mtx_lock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
 	}
 	for (;;) {
 		for (int i = 0; i < XG_SPIN_TRIES; i++) {
-			if (*c == MTX_UNOWNED && atomic_cmpset_acq_ptr(c, MTX_UNOWNED, tid))
+			if (*c == MTX_UNOWNED && xg_own(c, MTX_UNOWNED, tid))
 				return;
 			cpu_spinwait();
 		}
@@ -254,19 +284,23 @@ void
 __mtx_unlock_flags(volatile uintptr_t *c, int opts, const char *file, int line)
 {
 	struct mtx *m = mtxlock2mtx(c);
-	uintptr_t tid = (uintptr_t)curthread;
+	uintptr_t tid = (uintptr_t)curthread, v;
 
 	if (m->mtx_recurse != 0) {
 		if (--m->mtx_recurse == 0)
 			atomic_clear_ptr(c, MTX_RECURSED);
 		return;
 	}
-	if (atomic_cmpset_rel_ptr(c, tid, MTX_UNOWNED))
+	if (atomic_cmpset_rel_ptr(c, tid, MTX_UNOWNED)) {
+		xg_disown(tid, tid);
 		return;
+	}
 	xg_sq_lock(c);
+	v = *c;
 	atomic_store_rel_ptr(c, MTX_UNOWNED);
 	xg_wake_all(c);
 	xg_sq_unlock(c);
+	xg_disown(v & ~MTX_FLAGMASK, tid);
 }
 
 int
@@ -280,7 +314,7 @@ _mtx_trylock_flags_(volatile uintptr_t *c, int opts, const char *file, int line)
 		atomic_set_ptr(c, MTX_RECURSED);
 		return (1);
 	}
-	return (atomic_cmpset_acq_ptr(c, MTX_UNOWNED, tid));
+	return (xg_own(c, MTX_UNOWNED, tid));
 }
 
 void
@@ -374,7 +408,7 @@ sx_try_xlock_(struct sx *sx, const char *file, int line)
 		atomic_set_ptr(&sx->sx_lock, SX_LOCK_RECURSED);
 		return (1);
 	}
-	return (atomic_cmpset_acq_ptr(&sx->sx_lock, SX_LOCK_UNLOCKED, tid));
+	return (xg_own(&sx->sx_lock, SX_LOCK_UNLOCKED, tid));
 }
 
 int
@@ -384,7 +418,7 @@ _sx_xlock(struct sx *sx, int opts, const char *file, int line)
 	volatile uintptr_t *c = &sx->sx_lock;
 	int e;
 
-	if (atomic_cmpset_acq_ptr(c, SX_LOCK_UNLOCKED, tid))
+	if (xg_own(c, SX_LOCK_UNLOCKED, tid))
 		return (0);
 	if (SX_OWNER(*c) == tid && !(*c & SX_LOCK_SHARED)) {
 		if (!(sx->lock_object.lo_flags & LO_RECURSABLE))
@@ -395,7 +429,7 @@ _sx_xlock(struct sx *sx, int opts, const char *file, int line)
 	}
 	for (;;) {
 		for (int i = 0; i < XG_SPIN_TRIES; i++) {
-			if (*c == SX_LOCK_UNLOCKED && atomic_cmpset_acq_ptr(c, SX_LOCK_UNLOCKED, tid))
+			if (*c == SX_LOCK_UNLOCKED && xg_own(c, SX_LOCK_UNLOCKED, tid))
 				return (0);
 			cpu_spinwait();
 		}
@@ -415,18 +449,23 @@ void
 _sx_xunlock(struct sx *sx, const char *file, int line)
 {
 	volatile uintptr_t *c = &sx->sx_lock;
+	uintptr_t tid = (uintptr_t)curthread, v;
 
 	if (sx->sx_recurse != 0) {
 		if (--sx->sx_recurse == 0)
 			atomic_clear_ptr(c, SX_LOCK_RECURSED);
 		return;
 	}
-	if (atomic_cmpset_rel_ptr(c, (uintptr_t)curthread, SX_LOCK_UNLOCKED))
+	if (atomic_cmpset_rel_ptr(c, tid, SX_LOCK_UNLOCKED)) {
+		xg_disown(tid, tid);
 		return;
+	}
 	xg_sq_lock(c);
+	v = *c;
 	atomic_store_rel_ptr(c, SX_LOCK_UNLOCKED);
 	xg_wake_all(c);
 	xg_sq_unlock(c);
+	xg_disown((v & SX_LOCK_SHARED) ? 0 : SX_OWNER(v), tid);
 }
 
 /* readers get in whenever the lock is not held exclusively (writers can starve, readers cannot deadlock) */
@@ -501,7 +540,7 @@ _rw_wlock_cookie(volatile uintptr_t *c, const char *file, int line)
 	struct rwlock *rw = rwlock2rw(c);
 	uintptr_t tid = (uintptr_t)curthread, v;
 
-	if (atomic_cmpset_acq_ptr(c, RW_UNLOCKED, tid))
+	if (xg_own(c, RW_UNLOCKED, tid))
 		return;
 	if (RW_OWNER(*c) == tid && !(*c & RW_LOCK_READ)) {
 		rw->rw_recurse++;
@@ -510,7 +549,7 @@ _rw_wlock_cookie(volatile uintptr_t *c, const char *file, int line)
 	}
 	for (;;) {
 		for (int i = 0; i < XG_SPIN_TRIES; i++) {
-			if (*c == RW_UNLOCKED && atomic_cmpset_acq_ptr(c, RW_UNLOCKED, tid))
+			if (*c == RW_UNLOCKED && xg_own(c, RW_UNLOCKED, tid))
 				return;
 			cpu_spinwait();
 		}
@@ -529,18 +568,23 @@ void
 _rw_wunlock_cookie(volatile uintptr_t *c, const char *file, int line)
 {
 	struct rwlock *rw = rwlock2rw(c);
+	uintptr_t tid = (uintptr_t)curthread, v;
 
 	if (rw->rw_recurse != 0) {
 		if (--rw->rw_recurse == 0)
 			atomic_clear_ptr(c, RW_LOCK_WRITER_RECURSED);
 		return;
 	}
-	if (atomic_cmpset_rel_ptr(c, (uintptr_t)curthread, RW_UNLOCKED))
+	if (atomic_cmpset_rel_ptr(c, tid, RW_UNLOCKED)) {
+		xg_disown(tid, tid);
 		return;
+	}
 	xg_sq_lock(c);
+	v = *c;
 	atomic_store_rel_ptr(c, RW_UNLOCKED);
 	xg_wake_all(c);
 	xg_sq_unlock(c);
+	xg_disown((v & RW_LOCK_READ) ? 0 : RW_OWNER(v), tid);
 }
 
 void

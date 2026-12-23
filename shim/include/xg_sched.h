@@ -15,6 +15,11 @@ void xg_sched_init(void);
 /* puts a thread shadow on proc0's thread list and the tid hash (tdfind); any context, never sleeps */
 void xg_sched_td_register(struct thread *td);
 
+/* for xg_kern.c, when a shadow goes to another thread: clears what its last one left and gives it the new id */
+void xg_sched_td_reset(struct thread *td, int tid);
+/* true while something still names the shadow: a lock its thread holds, a critical section, a reference on its task */
+int xg_sched_td_busy(struct thread *td);
+
 /* sched_pin()/sched_unpin() as critical sections: the XNU thread can neither migrate nor be preempted */
 void xg_sched_pin(void);
 void xg_sched_unpin(void);

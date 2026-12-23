@@ -1,4 +1,4 @@
-/* XeGfx: FreeBSD's sched.h; sched_pin()/sched_unpin() really bind the XNU thread (xg_sched.c), since only counting
+/* XeGfx: FreeBSD's sched.h; sched_pin()/sched_unpin() are critical sections (xg_sched.c), since only counting
  * td_pinned would let the thread migrate inside an RCU read section */
 #include_next <sys/sched.h>
 #ifndef _XG_SCHED_H_OVERRIDE_

@@ -22,6 +22,7 @@
 #include <IOKit/IOLocks.h>
 #include <libkern/OSAtomic.h>
 #include "xg_fd.h"
+#include "xg_td.h"
 
 /* XNU's struct selinfo is opaque to kexts; a zeroed one is valid, selrecord sets it up on first use */
 #define XG_FD_SELINFO_SIZE 128
@@ -200,6 +201,9 @@ xg_fd_d_open(dev_t dev, int flags, int devtype, struct proc *p)
 
 	if (inst < 0)
 		return (ENXIO);
+	xg_td_in in(proc_selfpid());
+	if (in.error)
+		return (in.error);
 	return (xg_fd_errno(xg_fd_dev_open(inst, flags)));
 }
 
@@ -210,6 +214,7 @@ xg_fd_d_close(dev_t dev, int flags, int devtype, struct proc *p)
 
 	if (inst < 0)
 		return (0);
+	xg_td_in in(XG_TD_MUST);
 	/* before the instance can be reused */
 	IOLockLock(xg_fd_sel_lock);
 	if (xg_fd_sels[inst].recorded)
@@ -235,6 +240,9 @@ xg_fd_d_rw(dev_t dev, struct uio *uio, int ioflag, int write)
 	len = uio_curriovlen(uio);
 	if (len == 0)
 		return (0);
+	xg_td_in in(proc_selfpid());
+	if (in.error)
+		return (in.error);
 	off = uio_offset(uio);
 	error = xg_fd_dev_rw(inst, write, uio_curriovbase(uio), len, &off, (ioflag & IO_NDELAY) != 0, &done);
 	if (done != 0)
@@ -262,6 +270,9 @@ xg_fd_d_ioctl(dev_t dev, u_long cmd, caddr_t data, int fflag, struct proc *p)
 
 	if (inst < 0)
 		return (ENXIO);
+	xg_td_in in(proc_selfpid());
+	if (in.error)
+		return (in.error);
 	xg_fd_rebase_wait(cmd, data, &sv);
 	error = xg_fd_ioctl_note(inst, cmd,
 	    xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, XG_FD_ANYPID, cmd, data, fflag)));
@@ -278,6 +289,9 @@ xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg)
 	char small[256] __attribute__((aligned(16)));
 	char *buf = small;
 
+	xg_td_in in(pid);
+	if (in.error)
+		return (in.error);
 	if (inst < 0 || xg_fd_inst_owner(inst) != pid)
 		return (EBADF);
 	if (len > IOCPARM_MAX)
@@ -312,6 +326,9 @@ xg_fd_d_select(dev_t dev, int which, void *wql, struct proc *p)
 
 	if (inst < 0)
 		return (1);
+	xg_td_in in(proc_selfpid());
+	if (in.error)
+		return (1);	/* ready: the read or ioctl that follows reports it */
 	/* record first, then poll: a wakeup between the two is not lost */
 	IOLockLock(xg_fd_sel_lock);
 	selrecord(p, (struct selinfo *)xg_fd_sels[inst].si, wql);
@@ -334,11 +351,16 @@ xg_fd_clone(dev_t dev, int action)
 	if (action == DEVFS_CLONE_ALLOC) {
 		if ((m & XG_FD_INST_FLAG) != 0)
 			return (-1);
+		xg_td_in in(proc_selfpid());
+		if (in.error)
+			return (-1);
 		inst = xg_fd_inst_alloc(m);
 		return (inst < 0 ? -1 : XG_FD_INST_MINOR(inst, m));
 	}
-	if ((m & XG_FD_INST_FLAG) != 0)
+	if ((m & XG_FD_INST_FLAG) != 0) {
+		xg_td_in in(XG_TD_MUST);
 		xg_fd_inst_free(XG_FD_MINOR_INST(m));
+	}
 	return (0);
 }
 

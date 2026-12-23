@@ -186,6 +186,16 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `t_nowait_lend`, `t_alloc_refused` and `t_dpcpu`, not run on hardware.
 - `debug.xegfx_spin` ends with the place of the longest wait for a lock, for example `longest: mtx (critical section) at
   intel_uncore.c:700`. Host test `t_spin_where`, not run on hardware.
+- The number of threads that use the driver no longer panics the machine. Each one needs a FreeBSD `struct thread`, and
+  the shim kept that of every thread it had ever seen, in a table of 4,096 that nothing cleared. macOS gives a process
+  thousands of threads, so any process that can open a render node could stop the Mac, and a long uptime could as well.
+  A thread gives its entry back now when it leaves the driver, and kernel threads and timers do the same. At most 1,024
+  threads of one process and 3,072 of all processes can be in the driver at the same time; the next one gets EAGAIN, on
+  which libdrm tries again. A close and the driver's own threads wait instead. A thread that leaves with a lock keeps
+  its entry, and the log says so once. `sysctl debug.xegfx_threads` shows the counts. Host tests `t_td_table`,
+  `t_td_threads`, `t_td_kthread`, `t_td_entry` and `t_lock_owner`, not run on hardware. `tools/xgthreads.c` is the test
+  for the Mac: 5,000 threads that call the driver, then 2,000 that wait in it at once. The 5,000 need a Mac with more
+  than 16 GB, and the tool says so when it got fewer.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 
