@@ -45,11 +45,14 @@ struct xg_contig { void *addr; unsigned long size; struct xg_contig *next; };
 #define cpu_spinwait() ((void)0)
 #define xg_spin_note(s, kind, name, file, line, owner) ((void)(s))
 #define atomic_load_acq_int(p) (*(p))
-#define atomic_cmpset_acq_int(p, o, n) (*(p) == (u_int)(o) ? (*(p) = (n), 1) : 0)
-#define atomic_store_rel_int(p, v) (*(p) = (v))
+/* the only lock here is the contig table's: with interrupts on XNU could switch its owner out */
+#define atomic_cmpset_acq_int(p, o, n) (bad_lock += irq_on, *(p) == (u_int)(o) ? (*(p) = (n), 1) : 0)
+#define atomic_store_rel_int(p, v) (bad_lock += irq_on, *(p) = (v))
 #define atomic_add_int(p, v) (*(p) += (v))
 #define atomic_subtract_int(p, v) (*(p) -= (v))
 static u_int atomic_fetchadd_int(volatile u_int *p, int v) { u_int old = *p; *p += v; return old; }
+static int irq_on = 1, bad_lock;
+static int ml_set_interrupts_enabled(int on) { int was = irq_on; irq_on = on; return was; }
 
 static struct malloc_type M_KMALLOC[1] = { { "lkpikmalloc" } }, M_XGVM[1] = { { "xgvm" } }, bsd[1] = { { "bsdcode" } };
 static struct xg_contig *xg_contig_tab[XG_CONTIG_BUCKETS];
@@ -212,5 +215,6 @@ main(void)
 	CHECK(live == 0 && wired == 0);
 	CHECK(hold(0x100000123ul, 2 * PAGE_SIZE, ma) == 3 && wired == 3 && held->refs == 3);
 	CHECK(live == 4);		/* three page runs and the hold; the list is gone */
+	CHECK(bad_lock == 0 && irq_on);
 	return bad;
 }

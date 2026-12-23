@@ -62,21 +62,28 @@ xg_nw_class_of(size_t total)
 	return (-1);
 }
 
-static void
+/*
+ * Interrupts are off while a class or the contig table below is locked. XNU could switch the owner out otherwise, and
+ * threads that must not sleep would spin with preemption off until it came back.
+ */
+static int
 xg_nw_lock(struct xg_nw_class *k)
 {
 	struct xg_spin s = { 0, 0, 0 };
+	int en = ml_set_interrupts_enabled(0);
 
 	while (!atomic_cmpset_acq_int(&k->lock, 0, 1)) {
 		cpu_spinwait();
 		xg_spin_note(&s, "nowait reserve", NULL, __FILE__, __LINE__, 0);
 	}
+	return (en);
 }
 
 static void
-xg_nw_unlock(struct xg_nw_class *k)
+xg_nw_unlock(struct xg_nw_class *k, int en)
 {
 	atomic_store_rel_int(&k->lock, 0);
+	ml_set_interrupts_enabled(en);
 }
 
 static void
@@ -87,21 +94,19 @@ xg_nw_refill(void *p0, void *p1)
 
 		for (;;) {
 			void *b;
+			int en = xg_nw_lock(k), enough = k->count >= XG_NW_CAP / 2;
 
-			xg_nw_lock(k);
-			if (k->count >= XG_NW_CAP / 2) {
-				xg_nw_unlock(k);
+			xg_nw_unlock(k, en);
+			if (enough)
 				break;
-			}
-			xg_nw_unlock(k);
 			if ((b = IOMalloc(xg_nw_size(c))) == NULL)
 				break;
-			xg_nw_lock(k);
+			en = xg_nw_lock(k);
 			if (k->count < XG_NW_CAP) {
 				k->items[k->count++] = b;
 				b = NULL;
 			}
-			xg_nw_unlock(k);
+			xg_nw_unlock(k, en);
 			if (b != NULL)
 				IOFree(b, xg_nw_size(c));
 		}
@@ -137,16 +142,16 @@ xg_nw_take(size_t total)
 		return (NULL);
 	for (int c = own; c < XG_NW_CLASSES && h == NULL; c++) {
 		struct xg_nw_class *k = &xg_nw[c];
-		int left = 0;
+		int left = 0, en;
 
 		if (c > own && preemption_enabled())
 			break;		/* this thread may sleep in IOMalloc: the larger classes are for those that may not */
-		xg_nw_lock(k);
+		en = xg_nw_lock(k);
 		if (k->count > 0) {
 			h = k->items[--k->count];
 			left = k->count;
 		}
-		xg_nw_unlock(k);
+		xg_nw_unlock(k, en);
 		if (left < XG_NW_LOW)
 			xg_nw_kick();
 		if (h != NULL)
@@ -176,13 +181,13 @@ xg_nw_give(struct xg_hdr *h)
 {
 	struct xg_nw_class *k = &xg_nw[h->pool - 1];
 	bool kept = false;
+	int en = xg_nw_lock(k);
 
-	xg_nw_lock(k);
 	if (k->count < XG_NW_CAP) {
 		k->items[k->count++] = h;
 		kept = true;
 	}
-	xg_nw_unlock(k);
+	xg_nw_unlock(k, en);
 	return (kept);
 }
 
@@ -245,21 +250,24 @@ xg_contig_bucket(const void *p)
 	return ((u_int)(((uintptr_t)p >> PAGE_SHIFT) & (XG_CONTIG_BUCKETS - 1)));
 }
 
-static void
+static int
 xg_contig_lock_acquire(void)
 {
 	struct xg_spin s = { 0, 0, 0 };
+	int en = ml_set_interrupts_enabled(0);
 
 	while (!atomic_cmpset_acq_int(&xg_contig_lock, 0, 1)) {
 		cpu_spinwait();
 		xg_spin_note(&s, "contig table", NULL, __FILE__, __LINE__, 0);
 	}
+	return (en);
 }
 
 static void
-xg_contig_lock_release(void)
+xg_contig_lock_release(int en)
 {
 	atomic_store_rel_int(&xg_contig_lock, 0);
+	ml_set_interrupts_enabled(en);
 }
 
 /* the block's size, 0 if p is not a contigmalloc block; remove drops the record */
@@ -268,10 +276,11 @@ xg_contig_find(const void *p, bool remove)
 {
 	struct xg_contig **pp, *c;
 	unsigned long size = 0;
+	int en;
 
 	if (p == NULL || ((uintptr_t)p & PAGE_MASK) != 0)
 		return (0);
-	xg_contig_lock_acquire();
+	en = xg_contig_lock_acquire();
 	for (pp = &xg_contig_tab[xg_contig_bucket(p)]; (c = *pp) != NULL; pp = &c->next) {
 		if (c->addr == p) {
 			size = c->size;
@@ -280,7 +289,7 @@ xg_contig_find(const void *p, bool remove)
 			break;
 		}
 	}
-	xg_contig_lock_release();
+	xg_contig_lock_release(en);
 	if (remove && c != NULL)
 		IOFree(c, sizeof(*c));
 	return (size);
@@ -426,6 +435,7 @@ contigmalloc(unsigned long size, struct malloc_type *type, int flags, vm_paddr_t
 	{
 		struct xg_contig *c = IOMalloc(sizeof(*c));
 		u_int b = xg_contig_bucket(p);
+		int en;
 
 		if (c == NULL) {
 			IOFreeContiguous(p, size);
@@ -433,10 +443,10 @@ contigmalloc(unsigned long size, struct malloc_type *type, int flags, vm_paddr_t
 		}
 		c->addr = p;
 		c->size = size;
-		xg_contig_lock_acquire();
+		en = xg_contig_lock_acquire();
 		c->next = xg_contig_tab[b];
 		xg_contig_tab[b] = c;
-		xg_contig_lock_release();
+		xg_contig_lock_release(en);
 	}
 	return (p);
 }

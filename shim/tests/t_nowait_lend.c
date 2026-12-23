@@ -2,7 +2,8 @@
  * <wtl> project: xegfx | author: watchthelight </wtl>
  * An M_NOWAIT malloc with preemption off must not enter IOMalloc while the reserve holds any block that is large
  * enough: IOMalloc sleeps when its zone has to grow, and XNU panics on a thread that sleeps there. A thread that may
- * sleep has to leave the larger classes alone. Borrowed blocks must go back to the class they came from.
+ * sleep has to leave the larger classes alone. Borrowed blocks must go back to the class they came from. A class is
+ * locked with interrupts off only: XNU could switch its owner out otherwise, and those who may not sleep would spin.
  */
 // extract: shim/src/fbsd/xg_mem.c xg_nw_size xg_nw_class_of xg_nw_lock xg_nw_unlock xg_nw_refill xg_nw_kick
 // extract: shim/src/fbsd/xg_mem.c xg_nw_start xg_nw_take xg_nw_note_open xg_nw_give (malloc) xg_hdr_of free xg_mem_diag
@@ -39,29 +40,57 @@ static xg_call_t xg_nw_call;
 static volatile u_int xg_nw_state, xg_nw_pending, xg_nw_misses, xg_nw_lent, xg_nw_open;
 static size_t xg_nw_open_max;
 
-#define atomic_cmpset_acq_int(p, o, n) (*(p) == (u_int)(o) ? (*(p) = (n), 1) : 0)
-#define atomic_cmpset_int atomic_cmpset_acq_int
-#define atomic_store_rel_int(p, v) (*(p) = (v))
+#define panic(...) (printf(__VA_ARGS__), puts(""), exit(1))
+static int irq_on = 1, bad_lock;
+static int ml_set_interrupts_enabled(int on) { int was = irq_on; irq_on = on; return was; }
+#define IS_CLASS(p) ((uintptr_t)(p) >= (uintptr_t)xg_nw && (uintptr_t)(p) < (uintptr_t)(xg_nw + XG_NW_CLASSES))
+static int
+atomic_cmpset_acq_int(volatile u_int *p, u_int o, u_int n)
+{
+	if (*p != o)
+		panic("t_nowait_lend: a lock is still held");
+	bad_lock += irq_on;
+	*p = n;
+	return 1;
+}
+#define atomic_cmpset_int(p, o, n) (*(p) == (u_int)(o) ? (*(p) = (n), 1) : 0)
+static void
+atomic_store_rel_int(volatile u_int *p, u_int v)
+{
+	if (IS_CLASS(p))
+		bad_lock += irq_on || *p == 0;	/* given back while interrupts are still off, and only by an owner */
+	*p = v;
+}
 #define atomic_load_acq_int(p) (*(p))
 #define atomic_add_int(p, v) (*(p) += (v))
 #define cpu_spinwait() ((void)0)
 #define xg_spin_note(s, kind, name, file, line, owner) ((void)(s))
-#define panic(...) (printf(__VA_ARGS__), puts(""), exit(1))
 
-static int preempt_off, unsafe_calls, plain_calls, bad_free;
+static int preempt_off, unsafe_calls, plain_calls, bad_free, frees;
 static size_t sizes[16384];
-static void *blocks[16384];
+static unsigned char *blocks[16384];
 static int nblocks;
 static int preemption_enabled(void) { return preempt_off == 0; }
 static void *
 IOMalloc(unsigned long n)
 {
-	if (preempt_off)
+	if (preempt_off || !irq_on)
 		unsafe_calls++;		/* the real one may sleep here */
 	plain_calls++;
-	blocks[nblocks] = host_alloc(n);
+	blocks[nblocks] = host_alloc(n + 16);
+	memset(blocks[nblocks] + n, 0x5a, 16);
 	sizes[nblocks] = n;
 	return blocks[nblocks++];
+}
+/* the 16 bytes behind a block belong to somebody else */
+static int
+behind(int i)
+{
+	int n = 0;
+
+	for (int k = 0; blocks[i] != NULL && k < 16; k++)
+		n += blocks[i][sizes[i] + k] != 0x5a;
+	return n;
 }
 static void *IOMallocZero(unsigned long n) { return IOMalloc(n); }
 static void
@@ -69,8 +98,8 @@ IOFree(void *p, unsigned long n)
 {
 	for (int i = 0; i < nblocks; i++)
 		if (blocks[i] == p) {
-			if (sizes[i] != n)
-				bad_free++;
+			bad_free += sizes[i] != n || behind(i) != 0 || !irq_on;
+			frees++;
 			blocks[i] = NULL;
 			host_free(p);
 			return;
@@ -169,5 +198,6 @@ main(void)
 
 	xg_mem_diag(diag, sizeof(diag));
 	CHECK(strstr(diag, ", lent ") != NULL && strstr(diag, ", unsafe 2 up to 5000") != NULL);
+	CHECK(bad_lock == 0 && irq_on);
 	return failed != 0;
 }
