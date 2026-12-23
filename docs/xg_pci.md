@@ -22,7 +22,7 @@ root0                      xg_root_driver, also root_bus (LinuxKPI's linux_root_
 
 ## What is safe on the live iGPU
 
-- BARs come from IOKit's assigned ranges (`getDeviceMemoryWithRegister`). Nothing sizes a BAR (no 0xffffffff writes), nothing moves one, and decoding is never turned off. The raw BAR is only read to learn its type.
+- BARs come from IOKit's assigned ranges (`getDeviceMemoryWithRegister`). Nothing sizes a BAR (no 0xffffffff writes), nothing moves one, and decoding is never turned off. The raw BAR is only read to learn its type. That is about this file's own code: `pci_write_config` is a plain pass-through, so a driver that writes a BAR, COMMAND or the ROM register reaches the device. The accessors do refuse an offset that is not aligned to its width or whose access ends past 4096 bytes (they answer `~0` and write nothing).
 - Enumeration reads config space only.
 - `pci_set_powerstate` skips the write when the state does not change, as FreeBSD does.
 - Activating a memory BAR maps it uncached (`kIOMapInhibitCache`), like nexus on amd64, and sets MEMEN (already set on a running device). `RF_UNMAPPED` resources are not mapped.
@@ -39,7 +39,7 @@ root0                      xg_root_driver, also root_bus (LinuxKPI's linux_root_
 
 ## DMA
 
-`bus_dma_tag_create` and friends implement the x86 `bus_dma_impl` without bounce pages: the bus address is the physical address. The PCI bus tag (what `bus_get_dma_tag` returns) has FreeBSD's 4 GB boundary. A child tag narrows lowaddr, boundary and alignment. `bus_dma_id_mapped` is true when the buffer is below lowaddr and aligned, which is the LinuxKPI fast path. A buffer the device cannot reach fails with ENOMEM instead of bouncing. This is only correct while the IOMMU is off (IOMapper disabled); with VT-d on, DMA needs an IODMACommand-based impl (a later milestone). `load_ma` returns EOPNOTSUPP because only `bus_dmamap_load_ma()` in subr_bus_dma.c uses it, and that file is not built. `load_buffer` translates kernel VAs with `pmap_kextract` (vm area).
+`bus_dma_tag_create` and friends implement the x86 `bus_dma_impl` without bounce pages: the bus address is the physical address. The PCI bus tag (what `bus_get_dma_tag` returns) has FreeBSD's 4 GB boundary. A child tag narrows lowaddr, boundary and alignment. `bus_dma_id_mapped` is true when the buffer is below lowaddr and aligned, which is the LinuxKPI fast path. A buffer the device cannot reach fails with ENOMEM instead of bouncing. This is only correct while the IOMMU is off (IOMapper disabled). With VT-d on, a tag that has a parent (a device's tag) fails with ENXIO and one log line, because DMA would need an IODMACommand-based impl (a later milestone). The root tag is still made. `xegfx.allow_iommu=1` in `debug.xegfx_env` or the boot-args skips the refusal for a machine whose DMAR leaves the iGPU alone. `load_ma` returns EOPNOTSUPP because only `bus_dmamap_load_ma()` in subr_bus_dma.c uses it, and that file is not built. `load_buffer` translates kernel VAs with `pmap_kextract` (vm area).
 
 ## Locks
 

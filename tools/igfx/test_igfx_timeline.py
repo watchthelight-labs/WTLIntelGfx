@@ -126,6 +126,8 @@ SAMPLES = {
         "xegfx: iGPU 8086:7d67 stolen base 0x0 size 0 MiB (unused: i915 reads GGC/LMEMBAR on this IP)",
     ("match", "proof", "newbus %*s%s state %d driver %s pci"):
         "xegfx: newbus       vgapci0 state 30 driver vgapci pci 8086:7d67 class 030000",
+    ("match", "fail", "refused: no GuC firmware"):
+        "2026-11-11 19:21:03.100 Df kernel[0:27e3] (XeGfx) XeGfx: stage 3 refused: no GuC firmware for iGPU 8086:1234 in this build",
     ("bar", "proof", "bar%d-size"): '      "XeGfxProbe" = {"plane-surf-1-a"=0,"bar2-size"=268435456,"bar0-size"=16777216}',
     ("bar", "proof", "bar%d-base"): "bar0-base           = 0x7f000000 (size 0x01000000)",
     ("bar", "proof", "boot surface GGTT"):

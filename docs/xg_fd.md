@@ -90,7 +90,10 @@ own empty table.
   select.
 - `DEVFS_CLONE_FREE` is taken as "a lookup that was never opened went away"; an open instance is freed by
   `d_close`. Instances are handed out round robin so a late `DEVFS_CLONE_FREE` cannot hit a fresh reservation.
-  If XNU never sends it for lookups without an open (`stat` of a node), those reservations leak; there are 512.
+  XNU's `devfs_dntovn` sends `DEVFS_CLONE_FREE` only when `vnode_create` fails, and then with the node's device number
+  and not the instance, so that branch of `xg_fd_clone` does not fire in practice. A lookup without an open (`stat`
+  of a node) keeps its reservation until `xg_fd_inst_recycle` takes it back: when fewer than a quarter of the
+  `XG_FD_NINST` (8192) instances are free, every lookup reservation older than 5 s goes back to the pool.
 
 ## Needs from other areas
 

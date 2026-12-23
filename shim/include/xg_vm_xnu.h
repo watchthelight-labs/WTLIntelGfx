@@ -41,6 +41,8 @@ xg_vm_xmem_t xg_vm_x_map_user(const unsigned long long *pa, const unsigned long 
 
 /* physical address behind a wired kernel VA, 0 when none; may block (it wires the page for the lookup) */
 unsigned long long xg_vm_x_kextract(const void *va);
+/* physical address of the page that va maps in the kernel pmap, 0 when the page is not entered; never faults or waits */
+unsigned long long xg_vm_x_entered(const void *va);
 unsigned long long xg_vm_x_memsize(void);
 /* write back and invalidate CPU caches for a kernel range */
 void xg_vm_x_flush(void *va, unsigned long long len);

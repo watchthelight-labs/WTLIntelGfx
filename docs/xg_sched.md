@@ -16,7 +16,7 @@ Registration also fills two things the other files leave empty: `td_lock` (point
 
 `kthread_exit` does what FreeBSD's `thread_dtor` handler in LinuxKPI does (drops `td_lkpi_task`), unregisters the shadow, resets it for the next XNU thread that may get the same address, and calls `thread_terminate(current_thread())`, which does not return for a kernel_task thread.
 
-`tdsignal` marks the signal pending and ends an interruptible XNU wait with `clear_wait(THREAD_INTERRUPTED)`; xg_lock's `ABORTSAFE` sleeps then return `EINTR`.
+`tdsignal` only marks the signal pending. No public XNU KPI ends another thread's wait (`clear_wait` is private), so a thread in an interruptible sleep sees the signal when the sleep ends, by wakeup or timeout, and not before. xg_lock's `ABORTSAFE` sleeps return `EINTR` only for an XNU abort, which nothing in the shim raises.
 
 ## Priorities
 

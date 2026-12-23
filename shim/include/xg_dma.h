@@ -28,6 +28,7 @@ int xg_dma_xnu_iommu_state(void);
 void xg_unimpl(const char *name) __attribute__((__noreturn__));	/* xg_kext.cpp */
 void xg_dma_init(void);
 int xg_dma_iommu_active(void);
+const char *xg_dma_igpu_guc_fw(unsigned int dev);	/* GuC image this build carries for an iGPU ID, NULL if none */
 void xg_dma_acpi_notify(int kind, unsigned int type, unsigned int data);
 void xg_dma_acpi_set_target_state(unsigned int state);
 int xg_dma_backlight_get(int unit, unsigned int *brightness);

@@ -15,6 +15,9 @@ void xg_misc_init(void);
  * first refusal (the remaining modules stay loaded) */
 int xg_misc_module_unload_all(void);
 
+/* XNU side: non-zero when the kext binary carries the image name (xg_fw_embedded, tools/link.sh) */
+int xg_misc_fw_embedded(const char *name);
+
 /* XNU side (xg_misc.cpp): read a file from the kext's Contents/Resources through OSKextRequestResource and wait for
  * it. On success *datap is an IOMalloc() copy of *lenp bytes (free it with IOFree). Returns 0 or an errno value.
  * Sleeps: never call it with a spin lock held, or from the kext start routine (kernelmanagerd answers only after

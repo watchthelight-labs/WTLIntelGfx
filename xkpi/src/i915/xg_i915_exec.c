@@ -210,13 +210,16 @@ xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size)
 
 	if ((i915 = xg_i915_find(&pdev)) == NULL)
 		return (-ENODEV);
-	if (drm_mm_node_allocated(&node))
+	if (drm_mm_node_allocated(&node)) {
+		pci_dev_put(pdev);
 		return (0);
+	}
 	ggtt = to_gt(i915)->ggtt;
 	offset = round_down(offset, I915_GTT_PAGE_SIZE);
 	size = round_up(size, I915_GTT_PAGE_SIZE);
 	mutex_lock(&ggtt->vm.mutex);
 	err = i915_gem_gtt_reserve(&ggtt->vm, NULL, &node, size, offset, I915_COLOR_UNEVICTABLE, PIN_NOEVICT);
 	mutex_unlock(&ggtt->vm.mutex);
+	pci_dev_put(pdev);
 	return (err);
 }

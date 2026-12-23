@@ -70,6 +70,15 @@ xg_fw_done(OSKextRequestTag, OSReturn result, const void *data, uint32_t len, vo
 }
 
 extern "C" int
+xg_misc_fw_embedded(const char *name)
+{
+	for (const xg_fw_blob *b = xg_fw_embedded; b->name != nullptr; b++)
+		if (strcmp(b->name, name) == 0)
+			return 1;
+	return 0;
+}
+
+extern "C" int
 xg_misc_fw_request(const char *name, void **datap, unsigned long *lenp, unsigned int timeout_ms)
 {
 	OSKextRequestTag tag;

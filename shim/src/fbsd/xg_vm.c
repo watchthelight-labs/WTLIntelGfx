@@ -468,7 +468,9 @@ xg_vm_run_wire_user(vm_paddr_t pa, bool *dying)
 	r = XG_VM_RUN_PCTRIE_LOOKUP_LE(&xg_vm_runs, pa);
 	if (r != NULL && pa >= r->pa + ptoa(r->npages))
 		r = NULL;
-	if (r != NULL && r->kind == XG_RUN_USER) {
+	if (r != NULL && r->kind != XG_RUN_USER)
+		r = NULL;	/* a shim page is never wired here: the caller refuses it */
+	if (r != NULL) {
 		x = atomic_load_int(&r->pages[0].ref_count);
 		do {
 			if (VPRC_WIRE_COUNT(x) == 0) {
@@ -1595,32 +1597,50 @@ xg_vm_vunmap(void *va)
 	return (0);
 }
 
-/* stage 1 runs this before any GPU work: 0, or the negative step that failed (no panic) */
+/*
+ * stage 1 runs this before any GPU work: 0, or the negative step that failed (no panic). Nine pages from three
+ * separate physical ranges (3 + 1 + 5), because IOKit enters one page per range and the rest must be entered by the
+ * shim (issue #26); the check runs before anything touches the mapping.
+ */
 int
 xg_vm_vmap_selftest(void)
 {
-	unsigned long long pa[2];
-	volatile uint32_t *a, *b;
-	int rc = 0, i;
+	static const int np[3] = { 3, 1, 5 };
+	unsigned long long pa[9];
+	volatile uint32_t *a[3] = { NULL, NULL, NULL }, *b;
+	int rc = 0, i, j, k = 0;
 
-	a = contigmalloc(2 * PAGE_SIZE, M_XGVM, M_WAITOK | M_ZERO, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0);
-	if (a == NULL)
-		return (-1);
-	for (i = 0; i < 2; i++)
-		pa[i] = pmap_kextract((vm_offset_t)a + ptoa(i));
-	if (pa[0] == 0 || pa[1] == 0)
-		rc = -2;
-	else if ((b = xg_vm_vmap_pa(pa, 2, VM_MEMATTR_WRITE_BACK)) == NULL)
-		rc = -3;
-	else {
-		b[0] = 0x58670001;
-		b[PAGE_SIZE / 4 + 5] = 0x58670002;
-		if (a[0] != 0x58670001 || a[PAGE_SIZE / 4 + 5] != 0x58670002)
-			rc = -4;
-		if (xg_vm_vunmap((void *)(uintptr_t)b) != 0)
-			rc = rc ? rc : -5;
+	for (i = 0; i < 3 && rc == 0; i++) {
+		a[i] = contigmalloc(np[i] * PAGE_SIZE, M_XGVM, M_WAITOK | M_ZERO, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0);
+		if (a[i] == NULL)
+			rc = -1;
 	}
-	contigfree((void *)(uintptr_t)a, 2 * PAGE_SIZE, M_XGVM);
+	for (i = 0; i < 3 && rc == 0; i++)
+		for (j = 0; j < np[i]; j++, k++) {
+			pa[k] = pmap_kextract((vm_offset_t)a[i] + ptoa(j));
+			if (pa[k] == 0)
+				rc = -2;
+		}
+	if (rc == 0) {
+		if ((b = xg_vm_vmap_pa(pa, 9, VM_MEMATTR_WRITE_BACK)) == NULL)
+			rc = -3;
+		else {
+			for (k = 0; k < 9; k++)
+				if (xg_vm_x_entered((const void *)((uintptr_t)b + ptoa(k))) != pa[k])
+					rc = -6;
+			for (i = 0, k = 0; i < 3 && rc == 0; i++)
+				for (j = 0; j < np[i]; j++, k++) {
+					b[ptoa(k) / 4 + 5] = 0x58670000 + k;
+					if (a[i][ptoa(j) / 4 + 5] != 0x58670000 + k)
+						rc = -4;
+				}
+			if (xg_vm_vunmap((void *)(uintptr_t)b) != 0)
+				rc = rc ? rc : -5;
+		}
+	}
+	for (i = 0; i < 3; i++)
+		if (a[i] != NULL)
+			contigfree((void *)(uintptr_t)a[i], np[i] * PAGE_SIZE, M_XGVM);
 	printf("xegfx: vm: vmap selftest %d\n", rc);
 	return (rc);
 }

@@ -25,8 +25,9 @@ size_t malloc_usable_size(const void *addr);
 /*
  * M_NOWAIT reserve. Linux GFP_ATOMIC callers allocate under spinlocks (i915_active_add_request in execbuffer), and
  * IOMalloc may block for a zone refill there: N-237 panicked "blocking while holding a spinlock". So M_NOWAIT takes
- * a preallocated block of its size class under a spin word and never enters the allocator; a thread call tops the
- * classes up from a context that may sleep.
+ * a preallocated block of its size class under a spin word; a thread call tops the classes up from a context that
+ * may sleep. It still enters IOMalloc, which may block, when the reserve does not exist yet, the class is empty or the
+ * block is over 4 KiB, so the reserve narrows the window and does not close it.
  */
 #define XG_NW_CLASSES	7		/* 64 .. 4096 bytes including the header */
 #define XG_NW_CAP	512

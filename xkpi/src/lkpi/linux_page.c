@@ -469,10 +469,14 @@ vmap(struct page **pages, unsigned int count, unsigned long flags, int prot)
 
 	if (count == 0)
 		return (NULL);
+	/* one mapping has one memory attribute, and pmap_qenter's per-run grouping is gone: refuse a mixed array */
+	for (i = 1; i < count; i++)
+		if (pages[i]->md.pat_mode != pages[0]->md.pat_mode)
+			return (NULL);
 	pa = malloc(count * sizeof(*pa), M_TEMP, M_WAITOK);
 	for (i = 0; i < count; i++)
 		pa[i] = VM_PAGE_TO_PHYS(pages[i]);
-	/* as pmap_qenter did: the pages' own memory attribute, not prot */
+	/* the pages' own memory attribute, not prot */
 	off = xg_vm_vmap_pa(pa, count, pages[0]->md.pat_mode);
 	free(pa, M_TEMP);
 	if (off != NULL)

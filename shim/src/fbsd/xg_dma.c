@@ -69,6 +69,19 @@ xg_dma_id_in(uint16_t id, const uint16_t *tab, size_t n)
 	return (0);
 }
 
+/*
+ * The GuC image this build carries for an iGPU, as linux-firmware names it, or NULL when it has none for that chip.
+ * Each family that gets a blob in tools/link.sh gets a row here. The kext refuses stage 3 and up for a NULL
+ * (issue 33): i915 binds every ID in its table, but only these families have their image linked.
+ */
+const char *
+xg_dma_igpu_guc_fw(unsigned int dev)
+{
+	if (xg_dma_id_in(dev, xg_dma_mtl_ids, nitems(xg_dma_mtl_ids)))
+		return ("mtl_guc_70.bin");
+	return (NULL);
+}
+
 /* gen9_stolen_size() in Linux early-quirks; MTL's GGC uses the same encoding with fewer valid values. */
 static uint64_t
 xg_dma_gms_size(uint16_t ggc, int mtl)

@@ -26,6 +26,7 @@
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pci_private.h>
 #include "xg_pci_xnu.h"
+#include "xg_dma.h"
 
 /* vm/pmap.h drags in per-CPU inlines the shim build rejects; this is the one call needed (vm area) */
 vm_paddr_t pmap_kextract(vm_offset_t va);
@@ -1517,6 +1518,21 @@ bus_dma_tag_create(bus_dma_tag_t parent, bus_size_t alignment, bus_addr_t bounda
 	u_int nseg;
 
 	*dmat = NULL;
+	/* bus addresses are physical addresses here: with an IOMapper live the device would DMA to the wrong place */
+	if (parent != NULL && xg_dma_iommu_active()) {
+		static int warned;
+		int allow = 0;
+
+		(void)getenv_int("xegfx.allow_iommu", &allow);
+		if (!allow) {
+			if (!warned) {
+				warned = 1;
+				printf("xegfx: VT-d is active, so DMA addresses would be wrong: turn VT-d off or set "
+				    "DisableIoMapper in OpenCore (xegfx.allow_iommu=1 goes on anyway)\n");
+			}
+			return (ENXIO);
+		}
+	}
 	/* x86 dropped filter functions; same answer here */
 	if (filter != NULL || filterarg != NULL)
 		return (EINVAL);
@@ -1692,7 +1708,8 @@ xg_pci_dma_segs(bus_dma_tag_t dmat, bus_dma_segment_t **segs)
 		*segs = dmat->segments;
 		return (MIN(dmat->common.nsegments, XG_PCI_DMA_SEGS));
 	}
-	return (dmat->common.nsegments);
+	/* nsegments is a u_int and BUS_SPACE_UNRESTRICTED is ~0: as an int it would be -1 and every load would fail */
+	return ((int)MIN(dmat->common.nsegments, (u_int)INT_MAX));
 }
 
 static int
@@ -1735,7 +1752,11 @@ xg_pci_dma_load_buffer(bus_dma_tag_t dmat, bus_dmamap_t map, void *buf, bus_size
 	/* kernel buffers only: there are no user pmaps on the XNU side, so pmap is not looked at */
 	while (buflen > 0) {
 		len = MIN(PAGE_SIZE - (va & PAGE_MASK), buflen);
-		if ((error = xg_pci_dma_load_phys(dmat, map, pmap_kextract(va), len, flags, segs, segp)) != 0)
+		vm_paddr_t pa = pmap_kextract(va);
+
+		if (pa == 0)
+			return (EFAULT);	/* no physical page behind this address: a device must not get address 0 */
+		if ((error = xg_pci_dma_load_phys(dmat, map, pa, len, flags, segs, segp)) != 0)
 			return (error);
 		va += len;
 		buflen -= len;
@@ -1871,7 +1892,7 @@ xg_pci_read_config_method(device_t dev, device_t child, int reg, int width)
 {
 	struct xg_pci_dinfo *di = xg_pci_di(child);
 
-	if (reg < 0 || reg > PCIE_REGMAX || (width != 1 && width != 2 && width != 4))
+	if (reg < 0 || (width != 1 && width != 2 && width != 4) || reg + width > PCIE_REGMAX + 1 || reg % width != 0)
 		return (~0u);
 	return (xg_pci_xnu_cfg_read(di->xh, reg, width));
 }
@@ -1881,7 +1902,7 @@ xg_pci_write_config_method(device_t dev, device_t child, int reg, uint32_t val, 
 {
 	struct xg_pci_dinfo *di = xg_pci_di(child);
 
-	if (reg < 0 || reg > PCIE_REGMAX || (width != 1 && width != 2 && width != 4))
+	if (reg < 0 || (width != 1 && width != 2 && width != 4) || reg + width > PCIE_REGMAX + 1 || reg % width != 0)
 		return;
 	xg_pci_xnu_cfg_write(di->xh, reg, val, width);
 }

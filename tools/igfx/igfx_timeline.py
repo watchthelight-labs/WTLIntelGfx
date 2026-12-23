@@ -54,6 +54,7 @@ PATTERNS = [
      "iGPU 8086:%04x stolen base"),
     ("match", "proof", "log", r"xegfx: newbus .*\bvgapci\d+ .*pci 8086:([0-9a-f]{4}) class 03", "shim/src/fbsd/xg_pci.c",
      "xg_newbus_dump_one", "newbus %*s%s state %d driver %s pci"),
+    ("match", "fail", "log", r"XeGfx: stage \d+ refused: (.*)", "shim/src/xnu/xg_kext.cpp", "xg_fw_gate", "refused: no GuC firmware"),
     ("bar", "proof", "reg", r'"XeGfxProbe" = \{[^}]*"bar0-size"=([1-9]\d*)', "shim/src/xnu/xg_kext.cpp", "xg_probe", "bar%d-size"),
     ("bar", "proof", "log", r"^bar0-base\s*=\s*0x[0-9a-f]+ \(size 0x([0-9a-f]+)\)", "shim/src/xnu/xg_kext.cpp", "xg_probe", "bar%d-base"),
     ("bar", "proof", "log", r"XeGfx: boot surface GGTT 0x[0-9a-f]+ \+ \d+ reserved: -?\d+", "shim/src/xnu/xg_kext.cpp", "xg_run_stage",

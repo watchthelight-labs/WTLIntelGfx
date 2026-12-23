@@ -13,6 +13,41 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   says "not shown by this input" instead of calling them missing. On the 182 public logs that name XeGfx it
   finds a stage line in 87 and finishes all of them in 1.3 s. The accelerator stage is proved only by lines printed after
   a successful start, never by a probe or a refusal. It reads UTF-16 logs.
+- Stage 3 and up now refuse an iGPU whose GuC image is not linked into the kext (negative result, log line,
+  `xegfx-refused` property); `xegfx.allow_unlisted=1` goes on anyway (issue 33). Only the Meteor Lake and Arrow Lake
+  IDs have a linked image, so testers on Raptor Lake (A788, A78B) and Alder Lake must now set `xegfx.allow_unlisted=1`
+  to run stage 3 and up. Not run on hardware.
+- `bus_dma_tag_create` returns ENXIO for a device tag while VT-d is active; `xegfx.allow_iommu=1` overrides. Not run
+  on hardware.
+- `XG_THREAD_ABORTSAFE` is 2 as in XNU, checked at compile time. Not run on hardware.
+- Kernel vmap enters every page of a mapping built from several physical ranges before it is used (PR 46, thanks
+  guish207423-ux), a failed wire now fails the mapping, and the stage 1 self test maps 3 + 1 + 5 pages and checks each
+  is entered. A mapping of one range is not touched: xnu wires it as a whole. Not run on hardware.
+- `idr_preload` no longer allocates while pinned (new overlay `xkpi/src/lkpi/linux_idr.c`; the idea was reported by
+  rodgod-rr/XeGfx-intel-drivers). Not run on hardware.
+- `critical_exit_KBI` drops the count after the unlock, which stops a self-deadlock when an interrupt arrives between
+  the two. Not run on hardware.
+- DMA loads accept `BUS_SPACE_UNRESTRICTED` segment counts and refuse an unmapped kernel address; PCI config accessors
+  check offset and alignment. Not run on hardware.
+- `xg_i915_reserve_bootfb` no longer leaks a pci_dev reference; `xg_map_mmap` checks permissions outside the RCU
+  section and drops its object reference after the lookup lock is released. Not run on hardware.
+- Probe leak of retained devices fixed (PR 47, thanks guish207423-ux). Not run on hardware.
+- `debug.xegfx_env` switches match whole tokens only; a trace started by `debug.xegfx_trace` is no longer cleared by a
+  stage; a repeated stage write no longer runs its start code twice. Not run on hardware.
+- `cv_signal` and `cv_broadcast` always wake, `cv_waiters` is no longer counted, and `taskqueue_free` waits for a
+  just-started worker and runs queued tasks first. Not run on hardware.
+- `vmap()` now returns NULL for an array of pages with mixed memory attributes; before it mapped them all with the
+  first page's attribute, so i915 can see ENOMEM where it ran before. Not run on hardware.
+- Docs corrected: xg_dma, xg_pci, xg_misc, xg_fd, xg_sched, xg_vm. Added host tests in `shim/tests/` (`bash
+  shim/tests/run.sh`, LF line endings, runs on Linux, macOS and Git Bash).
+- The GuC message handlers check what the firmware sends. A deregister-done message for a context that was not
+  waiting for one is refused with `-EPROTO` and no longer changes the submission count, and the engine lookup returns
+  nothing for a class or instance outside its table. Both changes are from Linux (a36b5f39809d and 8f8c07d1eeaa, MIT).
+  Not run on hardware.
+- The arrays that `xg_map_ranges` builds for a GEM mapping come from `kvcalloc`, not `kcalloc`, so a large mapping
+  no longer needs contiguous memory. Mountainatic/ArrowWhatever reported such failures after a long uptime.
+  If that allocation itself fails, the shim now panics (`M_WAITOK`) where it used to return `-ENOMEM`; this is much
+  rarer than the old contiguous-memory failure. Not run on hardware.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 

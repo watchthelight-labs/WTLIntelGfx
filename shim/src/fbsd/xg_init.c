@@ -102,6 +102,11 @@ xg_run_set(const char *set, int reverse)
 void
 xg_start_stage(int stage)
 {
+	static unsigned started;	/* a stage that failed is written again by the tester: its start code runs once */
+
+	if (stage < 1 || stage > 4 || (started & (1u << stage)))
+		return;
+	started |= 1u << stage;
 	switch (stage) {
 	case 1:
 		xg_kern_init();

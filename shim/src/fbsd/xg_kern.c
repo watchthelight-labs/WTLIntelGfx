@@ -32,7 +32,8 @@ static unsigned long long xg_boot_abs;
 #define XG_TD_CRIT(td)	(*(xg_lck_spin_t **)((char *)(td) + sizeof(struct thread)))
 static xg_lck_grp_t *xg_lck_grp;
 
-/* thread shadows: open addressing on the XNU thread pointer, entries are never removed (see xg_thread_reap) */
+/* thread shadows: open addressing on the XNU thread pointer. Entries are never removed, so 4096 distinct XNU threads
+ * that call into the shim over the life of the kext fill it and the next one panics; nothing reaps a shadow yet. */
 #define XG_TD_SLOTS 4096
 static struct { void *key; struct thread *td; } xg_td[XG_TD_SLOTS];
 static volatile u_int xg_td_lock;
@@ -174,8 +175,10 @@ critical_exit_KBI(void)
 {
 	struct thread *td = curthread;
 
-	if (--td->td_critnest == 0)
+	/* the count drops after the unlock: the interrupt filter nests on this shadow and must not lock a held lock */
+	if (td->td_critnest == 1)
 		lck_spin_unlock(XG_TD_CRIT(td));
+	td->td_critnest--;
 }
 
 /* per CPU: since when and from where interrupts are off in a spin section or the interrupt filter (I-116 watchdog) */

@@ -633,7 +633,6 @@ xg_cv_sleep(struct cv *cvp, struct lock_object *lock, int intr, sbintime_t abs_t
 	int how, r;
 
 	xg_sq_lock(cvp);
-	cvp->cv_waiters++;
 	if (abs_timeo != 0)
 		assert_wait_deadline(cvp, intr ? XG_THREAD_ABORTSAFE : XG_THREAD_UNINT, xg_sbt_deadline(abs_timeo));
 	else
@@ -641,12 +640,7 @@ xg_cv_sleep(struct cv *cvp, struct lock_object *lock, int intr, sbintime_t abs_t
 	xg_sq_unlock(cvp);
 	how = xg_lock_drop(lock);
 	r = thread_block(NULL);
-	if (r != XG_THREAD_AWAKENED) {
-		xg_sq_lock(cvp);
-		if (cvp->cv_waiters > 0)
-			cvp->cv_waiters--;
-		xg_sq_unlock(cvp);
-	}
+	/* cv_waiters is set to 0 by cv_init and not kept: a signal or broadcast races with a timeout and a count drifts (see cv_signal) */
 	if (relock)
 		xg_lock_take(lock, how);
 	return (r == XG_THREAD_TIMED_OUT ? EWOULDBLOCK : r == XG_THREAD_INTERRUPTED ? EINTR : 0);
@@ -685,11 +679,9 @@ _cv_timedwait_sig_sbt(struct cv *cvp, struct lock_object *lock, sbintime_t sbt, 
 void
 cv_signal(struct cv *cvp)
 {
+	/* always wake: a gate on a count lost a waiter that joined between a broadcast and a timed-out waiter's decrement */
 	xg_sq_lock(cvp);
-	if (cvp->cv_waiters > 0) {
-		cvp->cv_waiters--;
-		thread_wakeup_prim(cvp, 1, XG_THREAD_AWAKENED);
-	}
+	thread_wakeup_prim(cvp, 1, XG_THREAD_AWAKENED);
 	xg_sq_unlock(cvp);
 }
 
@@ -697,10 +689,7 @@ void
 cv_broadcastpri(struct cv *cvp, int pri)
 {
 	xg_sq_lock(cvp);
-	if (cvp->cv_waiters > 0) {
-		cvp->cv_waiters = 0;
-		xg_wake_all(cvp);
-	}
+	xg_wake_all(cvp);
 	xg_sq_unlock(cvp);
 }
 

@@ -71,19 +71,19 @@ xg_map_ranges(struct sg_table *sgt, u64 skip, u64 size, u64 **pap, u64 **lenp, u
 	unsigned int i, n = 0;
 	u64 *pa, *len;
 
-	pa = kcalloc(sgt->orig_nents, sizeof(*pa), GFP_KERNEL);
-	len = kcalloc(sgt->orig_nents, sizeof(*len), GFP_KERNEL);
+	pa = kvcalloc(sgt->orig_nents, sizeof(*pa), GFP_KERNEL);
+	len = kvcalloc(sgt->orig_nents, sizeof(*len), GFP_KERNEL);
 	if (pa == NULL || len == NULL) {
-		kfree(pa);
-		kfree(len);
+		kvfree(pa);
+		kvfree(len);
 		return -ENOMEM;
 	}
 	for_each_sg(sgt->sgl, sg, sgt->orig_nents, i) {
 		u64 p, l = sg->length;
 
 		if (sg_page(sg) == NULL) {
-			kfree(pa);
-			kfree(len);
+			kvfree(pa);
+			kvfree(len);
 			return -ENODEV;	/* stolen memory has no pages to hand out */
 		}
 		p = page_to_phys(sg_page(sg)) + sg->offset;
@@ -106,8 +106,8 @@ xg_map_ranges(struct sg_table *sgt, u64 skip, u64 size, u64 **pap, u64 **lenp, u
 			break;
 	}
 	if (size != 0) {
-		kfree(pa);
-		kfree(len);
+		kvfree(pa);
+		kvfree(len);
 		return -EINVAL;
 	}
 	*pap = pa;
@@ -122,7 +122,7 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 	struct drm_file *priv = filp->private_data;
 	struct drm_device *dev = priv->minor->dev;
 	struct drm_vma_offset_node *node;
-	struct drm_i915_gem_object *obj = NULL;
+	struct drm_i915_gem_object *obj = NULL, *refused = NULL;
 	struct i915_mmap_offset *mmo = NULL;
 	struct xg_map *m;
 	unsigned int n;
@@ -139,12 +139,19 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 	rcu_read_lock();
 	node = drm_vma_offset_lookup_locked(dev->vma_offset_manager, a->offset >> PAGE_SHIFT,
 	    a->size >> PAGE_SHIFT);
-	if (node && drm_vma_node_is_allowed(node, priv) && !node->driver_private) {
+	if (node && !node->driver_private) {
 		mmo = container_of(node, struct i915_mmap_offset, vma_node);
 		obj = i915_gem_object_get_rcu(mmo->obj);
 	}
 	rcu_read_unlock();
+	/* the permission check takes the node's rwlock, which can sleep: not under RCU. The lookup lock keeps node alive */
+	if (obj != NULL && !drm_vma_node_is_allowed(node, priv)) {
+		refused = obj;	/* dropped after the unlock: the last put may free inline and take the lookup lock */
+		obj = NULL;
+	}
 	drm_vma_offset_unlock_lookup(dev->vma_offset_manager);
+	if (refused != NULL)
+		i915_gem_object_put(refused);
 	if (obj == NULL)
 		return node ? -EACCES : -EINVAL;
 
@@ -189,8 +196,8 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 		err = -ENOMEM;
 		goto ranges;
 	}
-	kfree(pa);
-	kfree(len);
+	kvfree(pa);
+	kvfree(len);
 	m->key = key;
 	m->size = a->size;
 	m->obj = obj;	/* keeps the reference and the page pin */
@@ -200,8 +207,8 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 	a->addr = m->addr;
 	return 0;
 ranges:
-	kfree(pa);
-	kfree(len);
+	kvfree(pa);
+	kvfree(len);
 unpin:
 	i915_gem_object_unpin_pages(obj);
 put:
