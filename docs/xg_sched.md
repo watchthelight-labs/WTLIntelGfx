@@ -47,17 +47,15 @@ Registration also fills two things the other files leave empty: `td_lock` (point
 
 ## Binding and pinning
 
-`sched_bind(td, cpu)` uses `thread_bind(cpu_to_processor(cpu))` and, when the thread is on another CPU, drops the thread lock, yields with `thread_block(NULL)` (which moves it) and takes the lock back, as ULE's `mi_switch(SWT_BIND)` does. If blocking is not allowed (another spin lock or critical section) the binding takes effect at the next switch. The bound state lives in `TDF_SCHED0` (a flag FreeBSD reserves for the scheduler) and the bound CPU in `td_oncpu`. Like ULE, bind and unbind also count in `td_pinned`.
+Kexts have no public call that binds a thread to a CPU. `sched_bind(td, cpu)` only records it: the state in `TDF_SCHED0` (a flag FreeBSD reserves for the scheduler), the CPU in `td_oncpu`. LinuxKPI binds in `linux_synchronize_rcu` alone, to run on the CPU of a reader that was preempted, and a reader here cannot be.
 
-FreeBSD's `sched_pin()` is an inline that only counts `td_pinned`, so on XNU a pinned thread can still migrate. LinuxKPI's RCU reads its per-CPU epoch record at `rcu_read_lock` and again at `rcu_read_unlock`, so a migration in between corrupts both records. `xg_sched_pin()`/`xg_sched_unpin()` bind the XNU thread to its CPU while pinned. They take effect only once a `sys/sched.h` override maps `sched_pin`/`sched_unpin` to them; that header is shared and not part of this file.
-
-In the code as it stands a pin is a critical section (no preemption, `td_critnest`), because kexts have no public CPU binding. LinuxKPI's `spin_lock()` pins too, so it also keeps XNU from switching threads while the lock is held. `shim/include/linux/spinlock.h` makes `spin_unlock()` release the mutex first and unpin second. FreeBSD has the two the other way round, and XNU switches threads inside the unpin when one that should run at once has become runnable: the owner then left its CPU with the mutex still taken, and a thread that wanted it inside another spinlock had to spin until the owner ran again.
+A pin is a critical section (no preemption, `td_critnest`), which keeps the thread on its CPU as well. LinuxKPI's RCU needs that: it reads its per-CPU epoch record at `rcu_read_lock` and again at `rcu_read_unlock`, and a move in between would corrupt both records. FreeBSD's `sched_pin()` is an inline that only counts `td_pinned`, so `shim/include/sys/sched.h` maps it to `xg_sched_pin()`. LinuxKPI's `spin_lock()` pins too, so it also keeps XNU from switching threads while the lock is held. `shim/include/linux/spinlock.h` makes `spin_unlock()` release the mutex first and unpin second. FreeBSD has the two the other way round, and XNU switches threads inside the unpin when one that should run at once has become runnable: the owner then left its CPU with the mutex still taken, and a thread that wanted it inside another spinlock had to spin until the owner ran again.
 
 ## RCU (ck_epoch)
 
 LinuxKPI's `linux_rcu.c` is used unchanged on top of Concurrency Kit epochs. `ck_epoch_begin`/`ck_epoch_end` are inlines in `ck_epoch.h`, so the out-of-line part (`ck_epoch_init`, `ck_epoch_register`, `_ck_epoch_addref`, `_ck_epoch_delref`, `ck_epoch_synchronize_wait`) follows CK's `ck_epoch.c` (BSD-2-Clause, Samy Al Bahra) closely. On x86 (TSO) the acquire fence in `_ck_epoch_addref` is dropped, as CK does with `CK_MD_TSO`.
 
-`linux_synchronize_rcu_cb` either binds to the CPU of a reader that blocks the grace period (`sched_bind`, above) or, on that CPU, lowers its priority and calls `mi_switch(SW_VOL | SWT_RELINQUISH)`. Since `sched_prio` does not lower the XNU priority, `mi_switch` must really let the reader run (see below).
+`linux_synchronize_rcu_cb` either binds to the CPU of a reader that blocks the grace period (`sched_bind`, above) or, on that CPU, lowers its priority and calls `mi_switch(SW_VOL | SWT_RELINQUISH)`. Since `sched_prio` does not lower the XNU priority, `mi_switch` (`xg_misc.c`) sleeps for a tick there: a kernel thread that only yields can keep a user thread with a lower priority off that CPU.
 
 ## Group task queues
 
@@ -74,11 +72,3 @@ XNU saves FPU state only at a context switch, and during a syscall the registers
 ## Other
 
 `Giant` and `allproc_lock` are statically initialised with xg_lock.c's lock classes, so they work before any SYSINIT. `lkpi_alloc_current` starts as `linux_alloc_current_noop` (FreeBSD's init_main.c), and LinuxKPI's `linux_current_init` replaces it.
-
-## Needed from other files
-
-- `xg_curthread()` (xg_kern.c) should set `td_lock = &xg_thread_lock_mtx`, or call `xg_sched_td_register()` for each new shadow. Until then `thread_lock(curthread)` on an unregistered shadow dereferences NULL.
-- `xg_kern_init()` (or `_start`) should call `xg_sched_init()` right after itself, before the first `PROC_LOCK(&proc0)` (LinuxKPI's `linux_alloc_current` takes it on the first use of `current`).
-- `shim/include/sys/sched.h`: map `sched_pin()`/`sched_unpin()` to `xg_sched_pin()`/`xg_sched_unpin()`.
-- `mi_switch(flags)` (misc): it is called with curthread's thread lock held and must return with it released, as on FreeBSD. For `SWT_RELINQUISH` it should block briefly (`pause` or `IOSleep(1)`) instead of `thread_block(NULL)`: a kernel thread that only yields keeps a lower-priority user thread holding an RCU read section on that CPU from running.
-- `taskqgroup_attach_cpu` and friends (misc): store an `xg_sched_gtq_create()` queue in `gt_taskqueue` and use the `xg_sched_gtq_*` calls to cancel and drain.
