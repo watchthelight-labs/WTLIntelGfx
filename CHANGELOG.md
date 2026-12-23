@@ -186,6 +186,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `t_nowait_lend`, `t_alloc_refused` and `t_dpcpu`, not run on hardware.
 - `debug.xegfx_spin` ends with the place of the longest wait for a lock, for example `longest: mtx (critical section) at
   intel_uncore.c:700`. Host test `t_spin_where`, not run on hardware.
+- XeGfxAGDC: the table of framebuffers it reports to WindowServer is filled aside and swapped in under a lock. Before,
+  two requests at once could release a framebuffer twice or get half a table. A replaced table keeps its references for
+  a second or longer, because Apple's class reads a reply once more after it was given. A framebuffer that was there a
+  second before a request is in the reply, even when another request was held up in between. The link query holds the
+  framebuffers it reads. The service holds its framebuffer and PCI device until no call can run on it. Two writes of
+  `debug.xegfx_agdc` at once start one service, and an unload cancels a start that is still queued and waits up to two
+  seconds for one that runs. Host test `test_agdc_lock`, not run on hardware.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 
