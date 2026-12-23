@@ -158,9 +158,9 @@ IOMallocZero(unsigned long n)
 		return (NULL);
 	CHECK(irq_off == 0 && irq_depth == 0);	/* it can sleep */
 	__sync_fetch_and_add(&mallocs, 1);
-	return (calloc(1, n));
+	return ((void *)((((uintptr_t)calloc(1, n + 48) + 31) & ~(uintptr_t)31) + 16));	/* aligned to 16 and no more */
 }
-static void IOFree(void *p, unsigned long n) { __sync_fetch_and_add(&frees, 1); free(p); }
+static void IOFree(void *p, unsigned long n) { __sync_fetch_and_add(&frees, 1); }
 typedef struct { int x; } xg_lck_grp_t;
 typedef struct { volatile int held; } xg_lck_spin_t;
 static xg_lck_grp_t the_grp;

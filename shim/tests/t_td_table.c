@@ -51,7 +51,7 @@ visit(struct xnu_thread *x, int pid)
 	CHECK(td->td_flags == 0 && td->td_pflags == 0 && td->td_locks == 0 && td->td_siglist.bits == 0 && td->td_critnest == 0);
 	CHECK(td->td_lkpi_task->task_thread == td && td->td_lkpi_task->pid == td->td_tid);
 	CHECK(td->td_lkpi_task->state.counter == TASK_RUNNING && td->td_lkpi_task->bsd_interrupt_value == 0);
-	CHECK(tdfind(td->td_tid, -1) == td);
+	CHECK(tdfind(td->td_tid, -1) == td && ((uintptr_t)td & 31) == 0);
 	/* what the next one must not see */
 	td->td_flags = td->td_pflags = td->td_siglist.bits = 1;
 	strcpy(td->td_name, "somebody");

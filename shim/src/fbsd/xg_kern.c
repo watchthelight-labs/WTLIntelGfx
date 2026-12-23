@@ -120,14 +120,17 @@ xg_td_find(const void *k)
 static struct thread *
 xg_td_make(void)
 {
-	struct thread *td = IOMallocZero(sizeof(*td) + sizeof(struct xg_td_more));
+	/* the low five bits of its address are flags in a lock word, and IOMallocZero promises nothing about them */
+	const unsigned long bytes = sizeof(struct thread) + sizeof(struct xg_td_more) + 31;
+	char *mem = IOMallocZero(bytes);
+	struct thread *td = (struct thread *)(((uintptr_t)mem + 31) & ~(uintptr_t)31);
 
-	if (td == NULL)
+	if (mem == NULL)
 		return (NULL);
 	if (xg_lck_grp == NULL)
 		xg_lck_grp = lck_grp_alloc_init("xegfx", NULL);
 	if ((XG_TD_CRIT(td) = lck_spin_alloc_init(xg_lck_grp, NULL)) == NULL) {
-		IOFree(td, sizeof(*td) + sizeof(struct xg_td_more));
+		IOFree(mem, bytes);
 		return (NULL);
 	}
 	return (td);
