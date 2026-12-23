@@ -45,15 +45,15 @@ note(int rc)
 	__sync_fetch_and_add(&results[rc == 0 ? 0 : errno & 255], 1);
 }
 
-/* EINTR and EAGAIN are tried again, as libdrm does, but not for ever */
+/* EINTR and EAGAIN are tried again, as libdrm does, but not for ever, and a full driver gets a millisecond to empty */
 static int
 io(int f, unsigned long cmd, void *arg)
 {
 	int r, tries = 0;
 
-	do
-		r = ioctl(f, cmd, arg);
-	while (r == -1 && (errno == EINTR || errno == EAGAIN) && ++tries < 100);
+	while ((r = ioctl(f, cmd, arg)) == -1 && (errno == EINTR || errno == EAGAIN) && ++tries < 100)
+		if (errno == EAGAIN)
+			usleep(1000);
 	return r;
 }
 

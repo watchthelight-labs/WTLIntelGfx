@@ -22,6 +22,7 @@ LETIN=16 THREADS=64 try "no more threads than the driver has entries" 3 "$few"
 LETIN=16 THREADS=65 try "one thread more" 0 '^xgthreads: ok$'
 try "a driver that lets all of them wait" 3 "$none"
 LETIN=16 THREADS=10 try "too few threads for the limit of one process" 3 "$none"
+LETIN=16 FULL=30 try "a driver that is full for a moment" 0 '^xgthreads: ok$'
 LETIN=16 FAIL=5 try "a call that fails" 1 '^xgthreads: FAILED$'
 LETIN=16 FAIL=5 THREADS=10 try "a call that fails, and too few threads" 1 '^xgthreads: FAILED$'
 exit $bad
