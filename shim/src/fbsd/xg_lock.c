@@ -187,8 +187,9 @@ xg_lo_init(struct lock_object *lo, const char *name, int class, int recursable)
 
 /*
  * td_locks counts the mutexes and the exclusive sx and rw locks a thread owns, as on FreeBSD. Such a lock names its owner
- * by the thread's shadow, so a thread that leaves the driver with one keeps the shadow (xg_sched_td_busy). Not counted: a
- * shared lock, which names nobody, and a spin mutex, which is a critical section and shows in td_critnest.
+ * by the thread's shadow, so a thread that leaves the driver with one keeps the shadow (xg_sched_td_busy). Only the thread
+ * itself asks that, or the one that has its address after it ended, so nobody looks between the two steps of xg_own().
+ * Not counted: a shared lock, which names nobody, and a spin mutex, which is a critical section and shows in td_critnest.
  */
 static int
 xg_own(volatile uintptr_t *c, uintptr_t unlocked, uintptr_t tid)

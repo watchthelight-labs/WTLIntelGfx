@@ -201,6 +201,7 @@ xg_td_take(void *k, u_int limit, int pid)
 	XG_TD_MORE(td)->pid = pid;
 	XG_TD_MORE(td)->holds = 1;
 
+	/* k has no entry yet: only the thread itself makes one, and an interrupt on it does not (xg_curthread) */
 	en = xg_td_tab_lock();
 	for (i = 0, s = xg_td_hash(k); xg_td[s].key != NULL && xg_td[s].key != XG_TD_GONE; i++, s = (s + 1) % XG_TD_SLOTS)
 		;

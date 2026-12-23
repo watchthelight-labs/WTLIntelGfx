@@ -2,8 +2,9 @@
  * <wtl> project: xegfx | author: watchthelight </wtl>
  * Every XNU thread that calls into the shim needs a shadow (curthread), and any process may have thousands of threads that
  * open the render node. A thread gets its shadow when it enters and gives it back when it leaves: however many come and
- * go, none is left behind, and a full table is an errno for the caller and never a panic. A shadow that something still
- * names (a lock its thread owns, a critical section, a task reference) stays with that thread.
+ * go, none is left behind. A full table is an errno for a process and a wait for a close, a callout or a kernel thread;
+ * only a thread that never entered can do neither, and it panics when even the last entries are gone. A shadow that
+ * something still names (a lock its thread owns, a critical section, a task reference) stays with that thread.
  */
 // extract: shim/src/fbsd/xg_sched.c xg_sched_spin_lock xg_sched_spin_unlock xg_sched_tid_bucket xg_sched_td_register
 // extract: shim/src/fbsd/xg_sched.c xg_sched_td_reset xg_sched_td_busy tdfind
