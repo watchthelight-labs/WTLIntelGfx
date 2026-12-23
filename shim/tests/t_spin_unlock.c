@@ -7,7 +7,7 @@
  */
 // extract: shim/src/fbsd/xg_kern.c critical_enter_KBI critical_exit_KBI
 // extract: shim/src/fbsd/xg_sched.c xg_sched_pin xg_sched_unpin
-// extract: shim/src/fbsd/xg_lock.c xg_sq_hash xg_sq_lock xg_sq_unlock xg_wake_all
+// extract: shim/src/fbsd/xg_lock.c xg_sq_hash xg_sq_lock xg_sq_unlock xg_wake_all xg_own xg_disown
 // extract: shim/src/fbsd/xg_lock.c __mtx_lock_flags __mtx_unlock_flags _mtx_trylock_flags_
 #include <stddef.h>
 #include <stdint.h>
@@ -29,7 +29,7 @@ struct mtx { struct lock_object lock_object; volatile uintptr_t mtx_lock; int mt
 #define mtx_unlock(m) __mtx_unlock_flags(&(m)->mtx_lock, 0, __FILE__, __LINE__)
 #define mtx_trylock(m) _mtx_trylock_flags_(&(m)->mtx_lock, 0, __FILE__, __LINE__)
 
-struct thread { int td_critnest, td_pinned; char crit[16]; };
+struct thread { int td_critnest, td_pinned, td_locks; char crit[16]; };
 static struct thread self __attribute__((aligned(16))), *curthread = &self;
 #define XG_TD_CRIT(td) ((void *)(td)->crit)
 #define panic(...) (printf(__VA_ARGS__), printf("\n"), exit(1))
@@ -44,6 +44,7 @@ static int cas(volatile uintptr_t *p, uintptr_t o, uintptr_t n) { return __sync_
 #define atomic_clear_ptr(p, v) (*(p) &= ~(uintptr_t)(v))
 #define atomic_cmpset_acq_int(p, o, n) __sync_bool_compare_and_swap(p, o, n)
 #define atomic_store_rel_int(p, v) (*(p) = (v))
+#define atomic_subtract_int(p, v) __sync_fetch_and_sub(p, v)
 #define XG_SPIN_TRIES 256
 #define XG_SQ_BUCKETS 512
 static struct { volatile u_int lock; } xg_sq[XG_SQ_BUCKETS];
@@ -93,7 +94,7 @@ static int bad;
 static void
 once(int line)
 {
-	if (switches != 1 || held != 0 || level != 0 || self.td_critnest != 0 || self.td_pinned != 0 ||
+	if (switches != 1 || held != 0 || level != 0 || self.td_critnest != 0 || self.td_pinned != 0 || self.td_locks != 0 ||
 	    a.mtx_lock != MTX_UNOWNED || b.mtx_lock != MTX_UNOWNED) {
 		printf("check failed: line %d: %d switches, %d locks owned at that time, level %d, critnest %d, pinned %d\n",
 		    line, switches, held, level, self.td_critnest, self.td_pinned);
