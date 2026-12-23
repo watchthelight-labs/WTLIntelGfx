@@ -45,6 +45,7 @@ static struct thread *xg_td_free[2];		/* [1]: with a task_struct */
 static u_int xg_td_nfree, xg_td_used, xg_td_most, xg_td_users, xg_td_refused, xg_td_lost;
 static u_short xg_td_share[256];		/* of xg_td_users, by the low byte of the pid */
 static volatile u_int xg_td_kept;
+static volatile u_int xg_td_reach;		/* how far behind its own slot a key was ever put: no probe goes further */
 static struct thread *xg_td_intr[XG_MAXCPU];	/* for an interrupt on top of a thread that has no shadow */
 
 /* what follows each shadow; crit is its thread's own lck_spin, held for the length of a critical section */
@@ -106,7 +107,7 @@ xg_td_find(const void *k)
 {
 	void *sk;
 
-	for (u_int i = 0, s = xg_td_hash(k); i < XG_TD_SLOTS; i++, s = (s + 1) % XG_TD_SLOTS) {
+	for (u_int i = 0, s = xg_td_hash(k); i <= xg_td_reach; i++, s = (s + 1) % XG_TD_SLOTS) {
 		sk = (void *)atomic_load_acq_ptr((volatile uintptr_t *)&xg_td[s].key);
 		if (sk == k)
 			return (xg_td[s].td);
@@ -149,7 +150,7 @@ xg_td_take(void *k, u_int limit, int pid)
 	unsigned long long xtid = thread_tid(k);
 	u_short *share = pid >= 0 ? &xg_td_share[pid & 0xff] : NULL;
 	struct thread *td, **fl;
-	u_int s;
+	u_int i, s;
 	int en;
 
 	en = xg_td_tab_lock();
@@ -191,8 +192,10 @@ xg_td_take(void *k, u_int limit, int pid)
 	XG_TD_MORE(td)->holds = 1;
 
 	en = xg_td_tab_lock();
-	for (s = xg_td_hash(k); xg_td[s].key != NULL && xg_td[s].key != XG_TD_GONE; s = (s + 1) % XG_TD_SLOTS)
+	for (i = 0, s = xg_td_hash(k); xg_td[s].key != NULL && xg_td[s].key != XG_TD_GONE; i++, s = (s + 1) % XG_TD_SLOTS)
 		;
+	if (i > xg_td_reach)
+		xg_td_reach = i;	/* before the key is there: only this thread looks for it */
 	xg_td[s].td = td;
 	atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, (uintptr_t)k);
 	xg_td_tab_unlock(en);
@@ -204,11 +207,12 @@ static void
 xg_td_drop(void *k, struct thread *td, int busy)
 {
 	struct xg_td_more *m = XG_TD_MORE(td);
-	struct thread **fl = &xg_td_free[td->td_lkpi_task != NULL];
+	struct thread **fl;
 	u_int s;
 	int en;
 
 	en = xg_td_tab_lock();
+	fl = &xg_td_free[td->td_lkpi_task != NULL];
 	for (s = xg_td_hash(k); xg_td[s].key != k; s = (s + 1) % XG_TD_SLOTS)
 		;
 	atomic_store_rel_ptr((volatile uintptr_t *)&xg_td[s].key, (uintptr_t)XG_TD_GONE);

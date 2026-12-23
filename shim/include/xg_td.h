@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 #define XG_TD_BITS	13
-#define XG_TD_SLOTS	(1u << XG_TD_BITS)	/* the table; at most half of it is ever in use, which keeps probes short */
+#define XG_TD_SLOTS	(1u << XG_TD_BITS)	/* the table; at most half of it is in use, so a key is put near its own slot */
 /* shadows in use at once. A call that can fail leaves the last ones to those that wait, and they to a bare curthread */
 #define XG_TD_MAX	4096u
 #define XG_TD_WAIT	4032u

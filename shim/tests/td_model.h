@@ -79,7 +79,8 @@ struct proc { struct { struct thread *tqh_first, **tqh_last; } p_threads; int p_
 static void PROC_LOCK(struct proc *p) {}
 static void PROC_UNLOCK(struct proc *p) {}
 
-#define atomic_load_acq_ptr(p) __atomic_load_n(p, __ATOMIC_ACQUIRE)
+static _Thread_local u_int slots_read;	/* only the search for a key reads this way */
+#define atomic_load_acq_ptr(p) (slots_read++, __atomic_load_n(p, __ATOMIC_ACQUIRE))
 #define atomic_store_rel_ptr(p, v) (maybe_interrupt(), __atomic_store_n(p, v, __ATOMIC_RELEASE))
 #define atomic_store_rel_int(p, v) __atomic_store_n(p, v, __ATOMIC_RELEASE)
 #define atomic_cmpset_acq_int(p, o, n) __sync_bool_compare_and_swap(p, o, n)
@@ -188,7 +189,7 @@ static volatile u_int xg_td_lock;
 static struct thread *xg_td_free[2];
 static u_int xg_td_nfree, xg_td_used, xg_td_most, xg_td_users, xg_td_refused, xg_td_lost;
 static u_short xg_td_share[256];
-static volatile u_int xg_td_kept;
+static volatile u_int xg_td_kept, xg_td_reach;
 static struct thread *xg_td_intr[XG_MAXCPU];
 struct xg_td_more {
 	xg_lck_spin_t		*crit;

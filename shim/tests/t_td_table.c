@@ -365,6 +365,51 @@ sleepers(void)
 	CHECK(xg_td_used == 0 && slots_in_use() == 0);
 }
 
+/*
+ * Threads come and go at 20,000 addresses, up to 3,072 of them inside. What they leave behind can fill every empty slot
+ * of the table, and a thread that enters looks for its own key first: that must not become a walk through all of it.
+ */
+static void
+wear(void)
+{
+	static u_short in[XG_TD_USER], at[MANY];	/* who is inside, and where in that list, from 1 */
+	u_int r = 7, n = 0, most = 0;
+
+	for (int i = 0; i < 2000000; i++) {
+		u_int k = (r = r * 1103515245 + 12345) / 7 % MANY;
+
+		if (at[k] == 0 && n == XG_TD_USER)
+			k = in[r / 11 % n];
+		me = &t[k];
+		if (at[k] == 0) {
+			born(&t[k]);
+			CHECK(xg_td_enter(k % 7) == 0);
+			in[n++] = k;
+			at[k] = n;
+		} else {
+			xg_td_leave();
+			in[at[k] - 1] = in[--n];
+			at[in[n]] = at[k];
+			at[k] = 0;
+		}
+	}
+	CHECK(n > XG_TD_USER - 100 && xg_td_used == n);
+	while (n > 0) {
+		me = &t[in[--n]];
+		at[in[n]] = 0;
+		xg_td_leave();
+	}
+	for (int i = 0; i < MANY; i++) {
+		slots_read = 0;
+		CHECK(xg_td_find(&t[i]) == NULL);
+		if (slots_read > most)
+			most = slots_read;
+	}
+	fprintf(stderr, "after 2 million turns: %d slots are empty, a thread without a shadow reads %u at most\n",
+	    XG_TD_SLOTS - slots_in_use(), most);
+	CHECK(xg_td_used == 0 && most < 200);
+}
+
 int
 main(void)
 {
@@ -387,5 +432,6 @@ main(void)
 	keeps_what_is_named();
 	xg_td_diag(b, sizeof(b));
 	CHECK(strstr(b, "in use 0 (0 by kernel threads), most 4096, free ") == b && strstr(b, "left busy 4, lost 1") != NULL);
+	wear();
 	return (bad != 0);
 }
