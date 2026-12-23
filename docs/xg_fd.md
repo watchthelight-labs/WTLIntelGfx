@@ -33,6 +33,9 @@ that file (`linux_file_close`, then the driver's release).
 | `d_select` | XNU `selrecord` on the instance's selinfo, then `fo_poll` |
 | `d_mmap` | `eno_mmap`, see below |
 
+Each entry gets the calling thread its `curthread` first and returns `EAGAIN` when too many threads are in the driver
+(`xg_sched.md`, "Thread shadows").
+
 `O_NONBLOCK` is copied from XNU's flags into `f_flag` on every call (and on `FIONBIO`), because XNU's `fcntl` never
 reaches the FreeBSD file. FreeBSD errnos that XNU numbers differently (82 to 97) are translated on the way out.
 LinuxKPI's `ETIME` is `ETIMEDOUT` (60), while libdrm and Mesa on Darwin test for Darwin's `ETIME` (101), so a timed-out

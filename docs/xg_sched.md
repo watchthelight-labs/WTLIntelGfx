@@ -2,9 +2,32 @@
 
 `shim/src/fbsd/xg_sched.c` implements the FreeBSD scheduler and thread calls that LinuxKPI and drm-kmod need, on XNU. The XNU calls it makes beyond `xg_xnu.h` are in `shim/include/xg_sched_xnu.h`; what other shim files can call is in `shim/include/xg_sched.h`.
 
+## Thread shadows
+
+`curthread` is a FreeBSD `struct thread` that `xg_kern.c` keeps for the XNU thread that runs: its shadow. `xg_curthread()` finds it by the thread's address in a hash table, without a lock and in any context. The calls around it are in `shim/include/xg_td.h`.
+
+| Thread | Gets a shadow | Gives it back |
+|---|---|---|
+| a thread of a process, in an entry of `xg_fd.cpp` (open, close, read, write, ioctl, select, clone, the ioctl through XeGfxAccel) or in the stage sysctl | when the call begins | when it ends |
+| a kthread, a task queue worker, a group task queue worker | when it starts | when it ends |
+| a thread that runs callouts | for each run, because XNU ends the idle threads of its thread call pool | after the run |
+| any other kernel thread, such as the work loop of a PCI interrupt | at its first `curthread` | never; these are few and live as long as the driver |
+
+An interrupt uses the shadow of the thread below it, or one that belongs to the CPU when that thread has none.
+
+A new entry point needs `xg_td_in in(proc_selfpid());` and has to return `in.error` when it is not 0. Entries nest, so one inside another does no harm.
+
+A thread that leaves keeps its shadow while something still names it: a mutex or an exclusive sx or rw lock that it owns (`td_locks`; the lock word is the shadow's address), a critical section (`td_critnest`, which spinlocks, pins and RCU read sections raise too), or a second reference to its `task_struct`. The first time that happens the log says "left the driver holding". The thread gives the shadow back when it next leaves without. If it ends before that and XNU gives its address to a new thread, the new one gets another shadow (`thread_tid()` tells the two apart) and the old one is not used again.
+
+A shadow is never freed. It goes on a free list and is cleared for the next thread, as FreeBSD does with a `struct thread`, so there are as many as threads were in the driver at the same time. Its `task_struct` stays with it, because i915 can wake the task of a waiter that has already returned. Whoever has the shadow by then wakes up once for nothing, which Linux code has to expect. A kthread only gets a shadow without a `task_struct`, because `kthread_stop` frees the kthread's. `td_tid` is made from `thread_tid()`: a thread that comes back has the same one, and `drm_auth.c` knows the thread that opened a file by it.
+
+The table has 8,192 slots, and at most 4,096 shadows are in use. Threads of processes can have 3,072 of them and one process 1,024, counted by the low byte of its pid. Past that a call returns `EAGAIN`, and `ENOMEM` when there is no memory for a shadow. An open can say `ENOMEM` for both, because devfs knows no other error when a clone node gives out no instance. A select says ready, and the call that follows reports the error. A close, a callout and the start of a kernel thread cannot fail, so they wait. Only a `curthread` outside all of these can still panic, when all 4,096 are in use.
+
+`sysctl debug.xegfx_threads` prints the counts. An entry point that forgets `xg_td_enter()` shows there: its threads count as kernel threads and never leave, so the number "by kernel threads" grows with use. `tools/xgthreads.c` tries the limits on the Mac: 5,000 threads that make a call each, 200 that open and close the render node, and 2,000 that wait in the driver at once.
+
 ## Thread registry
 
-FreeBSD finds threads through a tid hash and walks `proc->p_threads`; LinuxKPI uses both (`tdfind`, `FOREACH_THREAD_IN_PROC`). Thread shadows come from `xg_curthread()` in `xg_kern.c`, so `xg_sched_td_register(td)` puts a shadow on proc0's thread list and into a 256-bucket tid hash. It never sleeps and works from any context: it takes a raw spin lock with interrupts off and publishes the new list tail last, so walkers holding only `PROC_LOCK` see a consistent list. Removal (only in `kthread_exit`) holds both `PROC_LOCK` and the spin lock.
+FreeBSD finds threads through a tid hash and walks `proc->p_threads`; LinuxKPI uses both (`tdfind`, `FOREACH_THREAD_IN_PROC`). `xg_kern.c` calls `xg_sched_td_register(td)` for each shadow it hands out, which puts it on proc0's thread list and into a 256-bucket tid hash. It stays there on the free list, with the tid -1, and `xg_sched_td_reset()` moves it to its next tid, so `tdfind` checks the tid again once it has `PROC_LOCK`. Registration never sleeps and works from any context: it takes a raw spin lock with interrupts off and publishes the new list tail last, so walkers holding only `PROC_LOCK` see a consistent list. Removal (only in `kthread_exit`) holds both `PROC_LOCK` and the spin lock.
 
 Registration also fills two things the other files leave empty: `td_lock` (pointed at `xg_thread_lock_mtx`) and `td_proc`. `xg_sched_init()` initialises `xg_thread_lock_mtx` and proc0's mutexes when nobody has, sets up `proc0.p_threads` and puts proc0 on `allproc`. It runs from a `SYSINIT` at `SI_SUB_LOCK` and again, idempotently, from the entry points that need it.
 
@@ -12,9 +35,9 @@ Registration also fills two things the other files leave empty: `td_lock` (point
 
 ## kthreads
 
-`kthread_add` starts an XNU thread with `kernel_thread_start`. The new thread makes its own shadow (shadows are keyed on the running XNU thread), hands it back to the creator and then waits until it may run: at once, or for `RFSTOPPED` at `sched_add`. `sched_add` drops the thread lock unless `SRQ_HOLDTD`, as FreeBSD's does, which `linux_kthread_setup_and_run` relies on. The creator's reference on the XNU thread is kept in `td_emuldata` until `kthread_exit`, so `tdsignal` can wake the thread safely.
+`kthread_add` starts an XNU thread with `kernel_thread_start`. The new thread gets its own shadow (shadows are keyed on the running XNU thread), hands it to the creator and then waits until it may run: at once, or for `RFSTOPPED` at `sched_add`. `sched_add` drops the thread lock unless `SRQ_HOLDTD`, as FreeBSD's does, which `linux_kthread_setup_and_run` relies on. The creator's reference on the XNU thread is kept in `td_emuldata` until `kthread_exit`, so `tdsignal` can wake the thread safely.
 
-`kthread_exit` does what FreeBSD's `thread_dtor` handler in LinuxKPI does (drops `td_lkpi_task`), unregisters the shadow, resets it for the next XNU thread that may get the same address, and calls `thread_terminate(current_thread())`, which does not return for a kernel_task thread.
+`kthread_exit` does what FreeBSD's `thread_dtor` handler in LinuxKPI does (drops `td_lkpi_task`), unregisters the shadow, gives it back, and calls `thread_terminate(current_thread())`, which does not return for a kernel_task thread.
 
 `tdsignal` only marks the signal pending. No public XNU KPI ends another thread's wait (`clear_wait` is private), so a thread in an interruptible sleep sees the signal when the sleep ends, by wakeup or timeout, and not before. xg_lock's `ABORTSAFE` sleeps return `EINTR` only for an XNU abort, which nothing in the shim raises.
 
