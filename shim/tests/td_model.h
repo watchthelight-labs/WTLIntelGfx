@@ -76,8 +76,8 @@ struct thread {
 };
 struct proc { struct { struct thread *tqh_first, **tqh_last; } p_threads; int p_numthreads; pid_t p_pid; char p_comm[20]; };
 #define __rangeof(t, s, e) (offsetof(t, e) - offsetof(t, s))
-static void PROC_LOCK(struct proc *p) {}
-static void PROC_UNLOCK(struct proc *p) {}
+#define PROC_LOCK(p) ((void)(p), (void)curthread)	/* a mutex: it asks for curthread */
+#define PROC_UNLOCK(p) ((void)(p), (void)curthread)
 
 static _Thread_local u_int slots_read;	/* only the search for a key reads this way */
 #define atomic_load_acq_ptr(p) (slots_read++, __atomic_load_n(p, __ATOMIC_ACQUIRE))
