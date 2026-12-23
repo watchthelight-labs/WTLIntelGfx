@@ -1174,6 +1174,18 @@ extern struct fileops linuxfileops;
 int (*xg_fd_map_ioctl)(void *lfile, void *key, unsigned long cmd, void *data);
 void (*xg_fd_map_close)(void *key);
 
+/* a close takes the file out of its instance first and ends its mappings then */
+static int
+xg_fd_inst_has(int inst, struct file *fp)
+{
+	int r;
+
+	xg_fd_lock();
+	r = xg_fd_insts[inst].xi_fp == fp;
+	xg_fd_unlock();
+	return (r);
+}
+
 int
 xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags)
 {
@@ -1188,6 +1200,10 @@ xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags)
 	    fp->f_ops == &linuxfileops) {
 		error = xg_fd_map_ioctl(fp->f_data, fp, cmd, data);
 		if (error != ENOTTY) {
+			/* the call by number holds no descriptor, so the node can be closed by now: a mapping that came too late
+			 * for the close would keep its object's pages until a later file with this address is closed */
+			if (!xg_fd_inst_has(inst, fp))
+				xg_fd_map_close(fp);
 			fdrop(fp, td);
 			return (error);
 		}
