@@ -124,6 +124,26 @@ static jmp_buf after_panic;
 static void panicked(void) { longjmp(after_panic, 1); }
 static void one_leaves(void) { struct xnu_thread *w = me; me = &t[5]; xg_td_leave(); me = w; at_block = NULL; }
 
+/* closes and callouts are never refused, but what they use up is not there for the processes */
+static void
+closes_take_from_all(void)
+{
+	u_int n = 0;
+
+	for (; n < 1000; n++) {
+		born(&t[n]);
+		CHECK(xg_td_enter(XG_TD_MUST) == 0);
+	}
+	for (born(&t[n]); xg_td_enter(500 + n % 8) == 0; born(&t[n]))
+		n++;
+	CHECK(n == XG_TD_USER && xg_td_users == XG_TD_USER - 1000);
+	while (n-- > 0) {
+		me = &t[n];
+		xg_td_leave();
+	}
+	CHECK(xg_td_used == 0 && xg_td_users == 0);
+}
+
 /* thousands inside at the same time: the limits, and every one of them finds its own shadow */
 static void
 full(void)
@@ -430,6 +450,7 @@ main(void)
 	}
 	CHECK(irqs_on_thread > 1000 && irqs_on_cpu > 1000);
 	irq_always = 0;
+	closes_take_from_all();
 	full();
 	no_memory();
 	keeps_what_is_named();

@@ -13,16 +13,17 @@ extern "C" {
 
 #define XG_TD_BITS	13
 #define XG_TD_SLOTS	(1u << XG_TD_BITS)	/* the table; at most half of it is in use, so a key is put near its own slot */
-/* shadows in use at once. A call that can fail leaves the last ones to those that wait, and they to a bare curthread */
+/* shadows in use at once, whoever has them: a call that can fail leaves the last ones to those that wait, and they to a
+ * bare curthread */
 #define XG_TD_MAX	4096u
 #define XG_TD_WAIT	4032u
 #define XG_TD_USER	3072u
 #define XG_TD_PERPROC	1024u		/* one process gets a third of XG_TD_USER, so it cannot lock the others out */
 
 /*
- * pid is the process the call comes from. EAGAIN: it has too many threads in the driver, or all processes together have;
- * ENOMEM: no memory for a new shadow. XG_TD_MUST is for a close, a callout and a kernel thread's start, which cannot fail:
- * it waits instead. Every successful call needs its own xg_td_leave(), and calls nest.
+ * pid is the process the call comes from. EAGAIN: it has too many threads in the driver, or XG_TD_USER shadows are in
+ * use; ENOMEM: no memory for a new shadow. XG_TD_MUST waits instead. It is for a close, the release of a clone node, the
+ * stage sysctl, a callout and a kernel thread's start. Every successful call needs its own xg_td_leave(), and calls nest.
  */
 #define XG_TD_MUST	(-1)
 #define XG_TD_KTHREAD	(-2)		/* the same, for a kthread: with no task_struct yet */

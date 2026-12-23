@@ -33,8 +33,9 @@ that file (`linux_file_close`, then the driver's release).
 | `d_select` | XNU `selrecord` on the instance's selinfo, then `fo_poll` |
 | `d_mmap` | `eno_mmap`, see below |
 
-Each entry gets the calling thread its `curthread` first and returns `EAGAIN` when too many threads are in the driver
-(`xg_sched.md`, "Thread shadows").
+Each entry gets the calling thread its `curthread` first (`xg_sched.md`, "Thread shadows"). When too many threads are in
+the driver, an open, a read, a write and an ioctl return `EAGAIN`, or `ENOMEM` for an open that got no instance. A select
+says ready, and a close waits.
 
 `O_NONBLOCK` is copied from XNU's flags into `f_flag` on every call (and on `FIONBIO`), because XNU's `fcntl` never
 reaches the FreeBSD file. FreeBSD errnos that XNU numbers differently (82 to 97) are translated on the way out.

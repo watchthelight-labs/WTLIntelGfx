@@ -165,7 +165,7 @@ xg_td_take(void *k, u_int limit, int pid)
 
 	en = xg_td_tab_lock();
 	if (xg_td_used >= limit || (share != NULL && *share >= XG_TD_PERPROC)) {
-		xg_td_refused += pid >= 0;	/* the others wait and ask again */
+		xg_td_refused += pid >= 0;	/* the others wait and ask again, or panic in xg_curthread() */
 		xg_td_tab_unlock(en);
 		return (EAGAIN);
 	}
