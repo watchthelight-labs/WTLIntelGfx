@@ -3,7 +3,8 @@
  * Callouts on a model of XNU's thread calls with a clock of its own. A timer that is set up, armed and stopped must
  * leave nothing allocated, because every GPU request carries one. A callout runs once, at its time and in due order.
  * A stop, a move to another time and a drain must do what callout(9) says, also for a callout that has already left
- * the queue and waits for its lock. The at_* hooks are what another CPU does at that moment.
+ * the queue and waits for its lock. The at_* hooks are what another CPU does at that moment. The threads that run thread
+ * calls come and go, so a run needs a shadow for its thread (xg_td.h) and gives it back.
  */
 // extract: shim/src/fbsd/xg_task.c xg_callout_arm xg_callout_run callout_init _callout_init_lock callout_reset_sbt_on
 // extract: shim/src/fbsd/xg_task.c _callout_stop_safe xg_task_init
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/queue.h>
+#include "xg_td.h"
 
 typedef unsigned u_int;
 typedef int64_t sbintime_t;
@@ -77,13 +79,16 @@ fire_hook(void (**h)(void))
 		f();
 }
 
+static int inside;
+int xg_td_enter(int pid) { CHECK(pid == XG_TD_MUST && !xg_co_mtx.held); inside++; return (0); }
+void xg_td_leave(void) { CHECK(!xg_co_mtx.held); inside--; }
 static void mtx_init(struct mtx *m, const char *n, const char *t, int o) { CHECK(o == MTX_SPIN); m->up = 1; }
 static void mtx_lock_spin(struct mtx *m) { CHECK(m->up && !m->held); m->held = 1; }
 static void mtx_unlock_spin(struct mtx *m) { CHECK(m->held); m->held = 0; }
 static void
 xg_lock_acquire(struct lock_object *lo)
 {
-	CHECK(!xg_co_mtx.held);
+	CHECK(!xg_co_mtx.held && inside == 1);
 	CHECK(!lo->dead);	/* its owner has freed it */
 	fire_hook(&at_lock);
 	CHECK(!lo->held);
@@ -195,7 +200,7 @@ run_until(unsigned long long t)
 		fire_hook(&at_dequeue);
 		first->running = 1;
 		first->fn(first->p0, first->p1);
-		CHECK(!xg_co_mtx.held);
+		CHECK(!xg_co_mtx.held && inside == 0);
 		fire_hook(&at_return);
 		first->running = 0;
 		first->queued |= first->again;
@@ -229,6 +234,7 @@ arm(struct callout *c, unsigned long long ns, callout_func_t *f, void *arg)
 static void
 note(void *arg)
 {
+	CHECK(inside == 1);
 	if (nran < 15) {
 		at[nran] = clock_ns;
 		ids[nran] = *(char *)arg;

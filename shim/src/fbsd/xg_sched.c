@@ -45,6 +45,7 @@
 #include <linux/sched.h>
 #include "xg_sched.h"
 #include "xg_sched_xnu.h"
+#include "xg_td.h"
 
 static MALLOC_DEFINE(M_XGSCHED, "xgsched", "kthreads and group task queues");
 
@@ -469,11 +470,13 @@ static void
 xg_sched_kthread_start(void *arg, int wr __unused)
 {
 	struct xg_sched_start *r = arg, **pp;
-	struct thread *td = curthread;
+	struct thread *td;
 	void (*func)(void *);
 	void *farg;
 	int en;
 
+	xg_td_enter(XG_TD_KTHREAD);
+	td = curthread;
 	td->td_pflags |= TDP_KTHREAD;
 	xg_sched_td_register(td);
 	en = xg_sched_spin_lock(&xg_sched_start_lock);
@@ -599,14 +602,9 @@ kthread_exit(void)
 	th = XG_TD_XTHREAD(td);
 	XG_TD_XTHREAD(td) = NULL;
 	PROC_UNLOCK(p);
-	/* the shadow outlives the XNU thread and may be handed to the next thread at this address */
-	td->td_pflags &= ~TDP_KTHREAD;
-	td->td_flags &= ~(XG_TDF_BOUND | XG_TDF_FPU);
-	td->td_pinned = 0;
-	SIGEMPTYSET(td->td_siglist);
-	strlcpy(td->td_name, "xnu", sizeof(td->td_name));
 	if (th != NULL)
 		thread_deallocate(th);
+	xg_td_leave();
 	thread_terminate(current_thread());	/* does not return for a kernel_task thread */
 	panic("kthread_exit: thread_terminate returned");
 }
@@ -767,6 +765,7 @@ xg_sched_gtq_worker(void *arg, int wr __unused)
 	struct gtask *t;
 	int en;
 
+	xg_td_enter(XG_TD_MUST);
 	en = xg_sched_spin_lock(&q->tq_lock);
 	for (;;) {
 		while (STAILQ_EMPTY(&q->tq_queue) && !q->tq_exit) {
@@ -790,6 +789,7 @@ xg_sched_gtq_worker(void *arg, int wr __unused)
 	q->tq_alive = 0;
 	thread_wakeup_prim(&q->tq_alive, 0, XG_THREAD_AWAKENED);
 	xg_sched_spin_unlock(&q->tq_lock, en);
+	xg_td_leave();
 	thread_terminate(current_thread());
 }
 
