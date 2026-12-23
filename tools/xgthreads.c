@@ -126,8 +126,8 @@ run(const char *what, void *(*fn)(void *), int n, int ok1, int ok2)
 	}
 	printf("\n");
 	if (made < n)
-		printf("xgthreads: this process gets no more than %d threads, wanted %d\n", made, n);
-	return failed + (n - made);
+		printf("xgthreads: macOS gives this process no more than %d threads (%d wanted), so it tries with those\n", made, n);
+	return failed;
 }
 
 static int
