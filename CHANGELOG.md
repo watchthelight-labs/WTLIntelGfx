@@ -85,6 +85,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   machines decline the K5 link and scaler queries instead of getting the wrong panel. It checks every
   IONDRVFramebuffer for an Intel parent, not just the first one in the registry. It does not start on an OS whose
   `AppleGraphicsDeviceControl` has a size other than 0x110, and logs why. Built, not run on hardware.
+- XeGfxAGDC: the table of framebuffers it reports to WindowServer is filled aside and swapped in under a lock. Before,
+  two requests at once could release a framebuffer twice or get half a table. A replaced table keeps its references for
+  a second or longer, because Apple's class reads a reply once more after it was given. A framebuffer that was there a
+  second before a request is in the reply, even when another request was held up in between. The link query holds the
+  framebuffers it reads. The service holds its framebuffer and PCI device until no call can run on it. Two writes of
+  `debug.xegfx_agdc` at once start one service, and an unload cancels a start that is still queued and waits up to two
+  seconds for one that runs. Host test `test_agdc_lock`, not run on hardware.
 - `igfx_check.py` fails a panel when the trace recorded none of the planned registers; before, an empty diff counted
   as a match. A planned register the trace never wrote is still named but does not fail the panel.
 - The installers (`tools/install.sh` and the two package installers) keep a copy of each kext they replace and put it
