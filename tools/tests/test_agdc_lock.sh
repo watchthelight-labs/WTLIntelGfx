@@ -12,21 +12,23 @@ CXX=${CXX:-clang++}; bad=0
 FLAGS="-std=c++17 -fno-rtti -fno-exceptions -fno-threadsafe-statics -fno-sanitize=undefined -fno-delete-null-pointer-checks -Wall -Wno-unused-function -Wno-undefined-bool-conversion -Wno-tautological-undefined-compare"
 HOOKS="-Xclang -fsanitize-coverage-type=1 -Xclang -fsanitize-coverage-trace-loads -Xclang -fsanitize-coverage-trace-stores"
 compile() { $CXX $FLAGS -I"$T" "$@" 2>&1 < /dev/null | grep -v "^$" | head -20; [ "${PIPESTATUS[0]}" = 0 ] || { echo "FAIL: build"; exit 1; }; }
-build() {      # build <name> <sed expression>: the kext with that change, without the kernel's headers
-  sed -E -e '/^#include </s/.*//' -e "$2" "$SRC" > "$T/kext.cpp"
+bare() { sed '/^#include </s/.*//' "$1"; }      # the model stands in for the kernel's headers
+build() {      # build <name>: what is in kext.cpp
   compile -O0 $HOOKS -DNMX_XEGFX -include "$T/agdc_model.h" -c "$T/kext.cpp" -o "$T/kext.o"
   compile -nostdlib++ "$T/kext.o" "$T/model.o" "$T/cases.o" -lpthread -o "$T/$1"
 }
-for h in "$(dirname "$SRC")"/*.h; do sed '/^#include </s/.*//' "$h" > "$T/$(basename "$h")"; done; cp "$HERE/host/agdc_model.h" "$T/"
+for h in "$(dirname "$SRC")"/*.h; do bare "$h" > "$T/$(basename "$h")"; done; cp "$HERE/host/agdc_model.h" "$T/"
 compile -O1 -c "$HERE/host/agdc_model.cpp" -o "$T/model.o"; compile -O1 -c "$CASES" -o "$T/cases.o"
-build kext ''; "$T/kext" || bad=1
-awk '/^\/\/ undo: /{ u = substr($0, 10); next } u != "" && /^CASE\(/{ split($0, a, /[(,]/); print a[2] "\t" u; u = "" }' "$CASES" > "$T/undo"
+bare "$SRC" > "$T/kext.cpp"; build kext; "$T/kext" || bad=1
+awk '/^\/\/ undo( XeGfxAGDC)?: /{ sub(/^[^:]*: /, ""); u[++n] = $0; next }
+     /^CASE\(/{ split($0, a, /[(,]/); for (i = 1; i <= n; i++) print a[2] "\t" u[i]; n = 0 }' "$CASES" > "$T/undo"
 ran=0
 while IFS=$'\t' read -r name undo; do
   ran=$((ran+1)); from=${undo%% => *}; to=${undo#* => }
-  grep -qE -- "$from" "$SRC" || { echo "FAIL: control: $name: nothing in the kext to undo"; bad=1; continue; }
-  build "$name" "s~$from~$to~g"; r=$("$T/$name" "$name"); e=$?
+  # perl, because a control can move whole lines
+  bare "$SRC" | perl -0777 -pe "\$n = s~$from~$to~g; END { exit !\$n }" > "$T/kext.cpp" || { echo "FAIL: control: $name: nothing in the kext to undo"; bad=1; continue; }
+  build "$name"; r=$("$T/$name" "$name"); e=$?
   if [ $e = 1 ] && [ "${r#FAIL: }" != "$r" ]; then echo "ok: control: $name fails without its fix"; else echo "FAIL: control: $name passes without its fix"; bad=1; fi
 done < "$T/undo"
-[ $ran = "$(grep -c '^// undo: ' "$CASES")" ] && [ $ran -gt 0 ] || { echo "FAIL: only $ran of the controls ran"; bad=1; }
+[ $ran = "$(grep -cE '^// undo( XeGfxAGDC)?: ' "$CASES")" ] && [ $ran -gt 0 ] || { echo "FAIL: only $ran of the controls ran"; bad=1; }
 exit $bad
