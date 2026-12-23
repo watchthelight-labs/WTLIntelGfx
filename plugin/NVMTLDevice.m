@@ -15,6 +15,7 @@
 #include <string.h>
 #include <syslog.h>
 #import "nvmtl_pci_class.h"   // <wtl>
+#import "nvmtl_ws_name.h"   // <wtl>
 #include <unistd.h>
 #include <stdint.h>
 #include <vulkan/vulkan_core.h>
@@ -704,6 +705,7 @@ static NSString *nvmtl_intel_model(void)
 }
 - (NSString *)name {
     static int vk = 0; if (!vk) { vk = 1; nvmtl_vk_init(); }
+    if (nvmtl_ws_hides_intel(getprogname(), nvmtl_vk_vendor())) return @NVMTL_WS_NAME;   // <wtl> issue 19
     if (nvmtl_vk_vendor() == 0x8086 && nvmtl_intel_model().length) return nvmtl_intel_model();
     const char *vkname = nvmtl_vk_device_name();
     NSString *full = [NSString stringWithUTF8String:(vkname ? vkname : "NVIDIA GPU")];

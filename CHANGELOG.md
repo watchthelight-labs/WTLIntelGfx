@@ -130,6 +130,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   made only after the arguments are parsed (so `--help` leaves nothing behind), the licence gate reads only the
   dependency files of the current run, and an SPDX expression such as `GPL-2.0 AND MIT` counts as GPL-bound.
   `harness/test_score.py` covers these. `.gitignore` lists Python caches.
+- Metal plugin: WindowServer gets the name "Xe Graphics" for an Intel GPU, apps still see the real one. With "Intel" in
+  the name macOS hands a full screen video (QuickTime) to AppleGVACore, which looks for Intel's video driver bundle,
+  finds none and stops WindowServer (issue 19, thanks ChariskRichy for the crash files). The cause and this way around
+  it are blackrion's (hackintosh-matebook14-tahoe, pull request 74), who ran it on a Meteor Lake laptop with macOS
+  26.7.3; rodgod-rr/XeGfx-intel-drivers found the same cause. Not compiled, not run on our hardware.
 - Metal plugin: `commit()` on Intel waits only until the GPU work is done, not for the completed handlers, and does
   not wait at all for a buffer that waits for an event. Before, a handler that committed again, or a buffer waiting
   for an event that a later commit signals, hung the thread. The `xe-live` blur dump unlinks its `/tmp` name first and

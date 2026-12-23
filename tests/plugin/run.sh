@@ -14,6 +14,8 @@ ${CC:-cc} -Wall -I"$root/plugin" -o "$out/dump_open_test" "$here/dump_open_test.
 "$out/dump_open_test" "$out" || rc=1
 ${CC:-cc} -Wall -I"$root/plugin" -o "$out/pci_class_test" "$here/pci_class_test.c" || exit 2
 "$out/pci_class_test" || rc=1
+${CC:-cc} -Wall -I"$root/plugin" -o "$out/ws_name_test" "$here/ws_name_test.c" || exit 2
+"$out/ws_name_test" || rc=1
 ${CC:-cc} -Wall -pthread -I"$root/plugin" -o "$out/cache_file_test" "$here/cache_file_test.c" || exit 2
 "$out/cache_file_test" "$out" || rc=1
 # the Intel model name must come from a display controller
@@ -22,6 +24,21 @@ if sed -n '/^static NSString \*nvmtl_intel_model/,/^}/p' "$root/plugin/NVMTLDevi
 else
     echo "FAIL nvmtl_intel_model does not check the PCI class"; rc=1
 fi
+# WindowServer must get the neutral name before anything in -name can return one with the word Intel (issue 19)
+ws_name_ok() {
+    sed -n '/^- (NSString \*)name {/,/^}/p' "$1" | grep -v '^ *//' | grep 'return' | head -n 1 |
+        grep -q 'nvmtl_ws_hides_intel(getprogname(), nvmtl_vk_vendor())) return @NVMTL_WS_NAME;'
+}
+printf '%s\n' '- (NSString *)name {' '    if (nvmtl_vk_vendor() == 0x8086) return nvmtl_intel_model();' '}' > "$out/name_old.m"
+printf '%s\n' '- (NSString *)name {' '    if (nvmtl_vk_vendor() == 0x8086) return nvmtl_intel_model();' \
+    '    if (nvmtl_ws_hides_intel(getprogname(), nvmtl_vk_vendor())) return @NVMTL_WS_NAME;' '}' > "$out/name_late.m"
+printf '%s\n' '- (NSString *)name {' '    // return early in a comment' \
+    '    if (nvmtl_ws_hides_intel(getprogname(), nvmtl_vk_vendor())) return @NVMTL_WS_NAME;' \
+    '    if (nvmtl_vk_vendor() == 0x8086) return nvmtl_intel_model();' '}' > "$out/name_new.m"
+ws_name_ok "$out/name_old.m" && { echo "FAIL the check passes a name with Intel in it"; rc=1; } || echo "ok   the check flags a name with Intel in it"
+ws_name_ok "$out/name_late.m" && { echo "FAIL the check passes a neutral name that comes too late"; rc=1; } || echo "ok   the check flags a neutral name that comes too late"
+ws_name_ok "$out/name_new.m" && echo "ok   the check passes the neutral name in front" || { echo "FAIL the check flags the neutral name in front"; rc=1; }
+ws_name_ok "$root/plugin/NVMTLDevice.m" && echo "ok   WindowServer gets the neutral name" || { echo "FAIL WindowServer gets a name with Intel in it"; rc=1; }
 # the xe-live blur dump must open its file through nvmtl_dump_open, not with a plain O_CREAT|O_TRUNC open
 if grep -q 'nvmtl-blur' "$root/plugin/NVMTLObjects.m" &&
    grep -A2 'nvmtl-blur' "$root/plugin/NVMTLObjects.m" | grep -q 'nvmtl_dump_open'; then
