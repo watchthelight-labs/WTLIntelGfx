@@ -194,7 +194,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   which libdrm tries again. A close and the driver's own threads wait instead. A thread that leaves with a lock keeps
   its entry, and the log says so once. `sysctl debug.xegfx_threads` shows the counts. Host tests `t_td_table`,
   `t_td_threads`, `t_td_kthread`, `t_td_entry` and `t_lock_owner`, not run on hardware. `tools/xgthreads.c` is the test
-  for the Mac: 5,000 threads that call the driver, then 2,000 that wait in it at once.
+  for the Mac: 5,000 threads that call the driver, then 2,000 that wait in it at once. The 5,000 need a Mac with more
+  than 16 GB, and the tool says so when it got fewer.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 

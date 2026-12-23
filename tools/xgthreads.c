@@ -3,8 +3,12 @@
  * threads open the render node, make a call and close it, 25 times each, then 2,000 threads wait in the driver at the
  * same time for five seconds. A line per step says how the calls ended, and the driver's count of threads
  * (debug.xegfx_threads) comes before and after. The driver lets 1,024 threads of a process in at once, so about 976 of
- * the last 2,000 get EAGAIN. Exit status 0 when nothing else failed. It does not start on a driver without that count,
- * because the first step panics one.
+ * the last 2,000 get EAGAIN.
+ *
+ * macOS allows a process 1,024 threads for each 4 GB of memory. The first step needs more than the 4,096 entries the
+ * driver has, so it needs a Mac with more than 16 GB. Where a step had too few threads to show anything, the tool says
+ * "not tested". Exit status: 0 ok, 1 a call failed, 2 not started, 3 not everything was tested. It does not start on a
+ * driver without the count, because the first step panics one.
  *   cc -O2 -I<libdrm>/include/drm -o xgthreads xgthreads.c
  * <wtl> project: xegfx | author: watchthelight </wtl>
  */
@@ -23,13 +27,14 @@
 
 #include <drm.h>
 
-#define CALLERS	5000	/* the driver has 4,096 entries for threads */
+#define CALLERS	5000
+#define TABLE	4096	/* the driver's entries for threads */
 #define OPENERS	200
 #define ROUNDS	25
 #define WAITERS	2000
 
 static const char *node = "/dev/dri/renderD128";
-static int fd, ready, results[256];	/* by errno */
+static int fd, made, ready, results[256];	/* by errno */
 static uint32_t syncobj;
 static int64_t deadline;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
@@ -104,10 +109,10 @@ static int
 run(const char *what, void *(*fn)(void *), int n, int ok1, int ok2)
 {
 	static pthread_t th[CALLERS];
-	int made = 0, failed = 0;
+	int failed = 0;
 
 	memset(results, 0, sizeof(results));
-	ready = 0;
+	made = ready = 0;
 	pthread_mutex_lock(&gate);
 	while (made < n && pthread_create(&th[made], NULL, fn, NULL) == 0)
 		made++;
@@ -126,8 +131,17 @@ run(const char *what, void *(*fn)(void *), int n, int ok1, int ok2)
 	}
 	printf("\n");
 	if (made < n)
-		printf("xgthreads: macOS gives this process no more than %d threads (%d wanted), so it tries with those\n", made, n);
+		printf("xgthreads: macOS gives this process no more than %d threads (%d wanted)\n", made, n);
 	return failed;
+}
+
+/* 1 when the step before it showed nothing */
+static int
+untested(int little, const char *why)
+{
+	if (little)
+		printf("xgthreads: not tested: %s\n", why);
+	return little;
 }
 
 static int
@@ -153,7 +167,7 @@ main(int argc, char **argv)
 {
 	struct drm_syncobj_create c = { 0 };
 	struct timespec t;
-	int failed;
+	int failed, open_ends;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (argc > 1)
@@ -167,11 +181,13 @@ main(int argc, char **argv)
 	}
 	syncobj = c.handle;
 	failed = run("one call each", caller, CALLERS, 0, 0);
+	open_ends = untested(made <= TABLE, "the driver has an entry for each of these threads");
 	failed += run("open, call and close 25 times", opener, OPENERS, 0, 0);
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	deadline = (t.tv_sec + 5) * INT64_C(1000000000) + t.tv_nsec;
 	failed += run("waiting in the driver at once", waiter, WAITERS, ETIME, EAGAIN);
+	open_ends += untested(results[EAGAIN] == 0, "none was refused, so the limit for one process was not reached");
 	driver_count("after");
-	printf("xgthreads: %s\n", failed ? "FAILED" : "ok");
-	return failed ? 1 : 0;
+	printf("xgthreads: %s\n", failed ? "FAILED" : open_ends ? "not everything was tested" : "ok");
+	return failed ? 1 : open_ends ? 3 : 0;
 }
