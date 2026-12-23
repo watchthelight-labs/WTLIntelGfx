@@ -51,14 +51,15 @@ struct xg_contig { void *addr; unsigned long size; struct xg_contig *next; };
 #define atomic_add_int(p, v) (*(p) += (v))
 #define atomic_subtract_int(p, v) (*(p) -= (v))
 static u_int atomic_fetchadd_int(volatile u_int *p, int v) { u_int old = *p; *p += v; return old; }
-static int irq_on = 1, bad_lock;
+static int irq_on = 1, bad_lock, may_sleep = 1;
 static int ml_set_interrupts_enabled(int on) { int was = irq_on; irq_on = on; return was; }
 
 static struct malloc_type M_KMALLOC[1] = { { "lkpikmalloc" } }, M_XGVM[1] = { { "xgvm" } }, bsd[1] = { { "bsdcode" } };
 static struct xg_contig *xg_contig_tab[XG_CONTIG_BUCKETS];
 static volatile u_int xg_contig_lock, xg_nw_state = 2, xg_nw_open;	/* the reserve is up, and empty */
 static size_t xg_nw_open_max;
-static int preemption_enabled(void) { return 1; }
+static int preempt_on = 1;
+static int preemption_enabled(void) { return preempt_on; }
 static void xg_nw_start(void) { }
 static struct xg_hdr *xg_nw_take(size_t total) { return NULL; }
 static bool xg_nw_give(struct xg_hdr *h) { return false; }
@@ -74,13 +75,14 @@ static unsigned long contig_asked;
 static void *
 IOMalloc(unsigned long n)
 {
+	bad_lock += may_sleep && !irq_on;	/* called with one of the shim's locks held */
 	if (n > 1ul << 31 || (memory_short && n > 32768))
 		return NULL;
 	live++;
 	return host_alloc(n);
 }
 static void *IOMallocZero(unsigned long n) { void *p = IOMalloc(n); return p == NULL ? NULL : memset(p, 0, n); }
-static void IOFree(void *p, unsigned long n) { live--; host_free(p); }
+static void IOFree(void *p, unsigned long n) { bad_lock += may_sleep && !irq_on; live--; host_free(p); }
 static void *
 IOMallocContiguous(unsigned long n, unsigned long align, unsigned long long *pa)
 {
@@ -150,10 +152,10 @@ ask(size_t size, struct malloc_type *type, int flags)
 	return setjmp(stopped) != 0 ? PANICKED : xg_malloc(size, type, flags);
 }
 static void *
-ask_contig(unsigned long size)
+ask_contig(unsigned long size, int flags)
 {
 	contig_asked = 0;
-	return setjmp(stopped) != 0 ? PANICKED : contigmalloc(size, M_KMALLOC, M_WAITOK | M_ZERO, 0, ~0ul, PAGE_SIZE, 0);
+	return setjmp(stopped) != 0 ? PANICKED : contigmalloc(size, M_KMALLOC, flags, 0, ~0ul, PAGE_SIZE, 0);
 }
 static int
 hold(unsigned long addr, unsigned long len, vm_page_t *ma)
@@ -180,6 +182,8 @@ main(void)
 	/* the page array of a userptr of 1 TiB, and a property blob of the largest length */
 	CHECK(ask((1ul << 40) / PAGE_SIZE * sizeof(void *), M_KMALLOC, M_WAITOK) == NULL);
 	CHECK(ask(INT_MAX, M_KMALLOC, M_WAITOK | M_ZERO) == NULL);
+	/* with the header in front these would wrap around to a few bytes */
+	CHECK(ask(SIZE_MAX, M_KMALLOC, M_WAITOK) == NULL && ask(SIZE_MAX - XG_HDR + 1, bsd, M_WAITOK) == NULL);
 
 	/* FreeBSD code does not test after M_WAITOK: there it stays a panic, and it names the type */
 	CHECK(ask(3ul << 30, bsd, M_WAITOK) == PANICKED && strstr(why, "bsdcode") != NULL);
@@ -198,12 +202,21 @@ main(void)
 	CHECK(live == 0);
 
 	/* kmalloc above a page is contiguous: 2^34 timeline fences are the first size XNU panics for */
-	CHECK(ask_contig((1ul << 34) * EXEC_FENCE) == NULL);
-	CHECK(ask_contig((1ul << 53) * EXEC_FENCE) == NULL);
-	CHECK(ask_contig(~0ul) == NULL);
-	CHECK(ask_contig(1ul << 31) == NULL && contig_asked == 1ul << 31);	/* XNU still decides up to 2 GiB */
-	p = ask_contig(3 * PAGE_SIZE + 1);
+	CHECK(ask_contig((1ul << 34) * EXEC_FENCE, M_WAITOK) == NULL);
+	CHECK(ask_contig((1ul << 53) * EXEC_FENCE, M_WAITOK) == NULL);
+	CHECK(ask_contig(~0ul, M_WAITOK) == NULL);
+	CHECK(ask_contig(1ul << 31, M_WAITOK) == NULL && contig_asked == 1ul << 31);	/* XNU decides up to 2 GiB */
+	p = ask_contig(3 * PAGE_SIZE + 1, M_WAITOK | M_ZERO);
 	CHECK(p != NULL && p != PANICKED && contig_asked == 4 * PAGE_SIZE && p[0] == 0 && p[4 * PAGE_SIZE - 1] == 0);
+	xg_free(p, M_KMALLOC);
+	CHECK(live == 0);
+
+	/* the reserve has no such blocks: with preemption off XNU is asked all the same, and debug.xegfx_mem counts it */
+	CHECK(xg_nw_open == 0);
+	preempt_on = 0;
+	p = ask_contig(PAGE_SIZE, M_NOWAIT);
+	preempt_on = 1;
+	CHECK(p != NULL && p != PANICKED && xg_nw_open == 1 && xg_nw_open_max == PAGE_SIZE);
 	xg_free(p, M_KMALLOC);
 	CHECK(live == 0);
 
@@ -216,5 +229,12 @@ main(void)
 	CHECK(hold(0x100000123ul, 2 * PAGE_SIZE, ma) == 3 && wired == 3 && held->refs == 3);
 	CHECK(live == 4);		/* three page runs and the hold; the list is gone */
 	CHECK(bad_lock == 0 && irq_on);
+
+	/* a caller that has interrupts off already gets them back that way */
+	may_sleep = irq_on = preempt_on = 0;
+	p = ask_contig(PAGE_SIZE, M_NOWAIT);
+	CHECK(p != NULL && p != PANICKED && !irq_on);
+	xg_free(p, M_KMALLOC);
+	CHECK(!irq_on && bad_lock == 0 && live == 4);
 	return bad;
 }

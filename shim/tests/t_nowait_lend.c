@@ -113,8 +113,14 @@ thread_call_allocate_with_options(void (*fn)(void *, void *), void *a, int pri, 
 {
 	return &xg_nw;
 }
-static int kicked;
-static void thread_call_enter1_delayed(xg_call_t c, void *a, unsigned long long t) { kicked++; }
+static int kicked, refill_begins;
+static void
+thread_call_enter1_delayed(xg_call_t c, void *a, unsigned long long t)
+{
+	kicked++;
+	if (refill_begins)	/* on another CPU, at once: it has passed the class that asked */
+		xg_nw_pending = 0;
+}
 
 #include "t_nowait_lend.inc"
 
@@ -167,8 +173,53 @@ main(void)
 	CHECK(filled(0) == 7 * XG_NW_CAP / 2 && bad_free == 0);
 	for (int c = 0; c < XG_NW_CLASSES; c++)
 		CHECK(xg_nw[c].count == XG_NW_CAP / 2);
+
+	/* M_ZERO clears what was asked for, no more and no less: 112 bytes fill a block of 128 to its end */
+	for (int zero = 0; zero <= 1; zero++) {
+		for (n = 0; n < 600; n++) {
+			b = got[n] = xg_malloc(112, &type, M_NOWAIT | (zero ? M_ZERO : 0));
+			for (int i = 0; zero && i < 112; i++)
+				dirty += b[i] != 0;
+			memset(b, 0xa5, 112);
+		}
+		while (n > 0)
+			xg_free(got[--n], &type);
+	}
+	for (int i = 0; i < nblocks; i++)
+		outside += behind(i);
+	CHECK(dirty == 0 && outside == 0);
 	preempt_off = 0;
 	xg_nw_refill(NULL, NULL);
+
+	/* the class that lends asks for its own refill, for the case that the one on its way has passed it already */
+	preempt_off = 1;
+	refill_begins = 1;
+	for (n = 0; n < 256 + XG_NW_LOW; n++)	/* 256 of 128 bytes, then 128 of 256 bytes */
+		got[n] = xg_malloc(100, &type, M_NOWAIT);
+	CHECK(xg_nw[1].count == 0 && xg_nw[2].count == XG_NW_LOW);
+	kicked = 0;
+	got[n++] = xg_malloc(100, &type, M_NOWAIT);
+	CHECK(kicked == 2);
+	refill_begins = 0;
+	while (n > 0)
+		xg_free(got[--n], &type);
+	preempt_off = 0;
+	xg_nw_refill(NULL, NULL);
+
+	/* twice as many blocks as a class can hold come back: the rest is freed, with the size it was made with */
+	for (n = 0; n < 1024; n++) {
+		if (n % 256 == 0)
+			xg_nw_refill(NULL, NULL);
+		got[n] = xg_malloc(100, &type, M_NOWAIT);
+	}
+	calls = frees;
+	while (n > 0)
+		xg_free(got[--n], &type);
+	CHECK(xg_nw[1].count == XG_NW_CAP && frees == calls + 1024 - XG_NW_CAP && bad_free == 0);
+	CHECK(xg_nw[2].lock == 0 && xg_nw[2].count == XG_NW_CAP / 2);	/* what lies behind a full class */
+	while (xg_nw[1].count > XG_NW_CAP / 2)		/* half full again, for the next case */
+		IOFree(xg_hdr_of(xg_malloc(100, &type, M_NOWAIT)), 128);
+	CHECK(bad_free == 0);
 
 	/* a thread that may sleep takes its own class and then IOMalloc, never the larger classes */
 	before = filled(2);
@@ -199,5 +250,19 @@ main(void)
 	xg_mem_diag(diag, sizeof(diag));
 	CHECK(strstr(diag, ", lent ") != NULL && strstr(diag, ", unsafe 2 up to 5000") != NULL);
 	CHECK(bad_lock == 0 && irq_on);
+
+	/* a caller that has interrupts off already gets them back that way, in every class and when all are empty */
+	preempt_off = 1;
+	irq_on = 0;
+	calls = 0;
+	for (n = 0; n < 1000; n++) {
+		got[n] = xg_malloc(100, &type, M_NOWAIT);
+		calls += irq_on;
+	}
+	while (n > 0) {
+		xg_free(got[--n], &type);
+		calls += irq_on;
+	}
+	CHECK(calls == 0 && bad_lock == 0);
 	return failed != 0;
 }

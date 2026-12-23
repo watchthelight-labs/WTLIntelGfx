@@ -178,9 +178,16 @@ main(void)
 	CHECK(SUM(&t) == before);				/* a miss leaves the tree as it was */
 	CHECK(destroy(&t, 2000, idr_remove_locked) == 0 && idr_find(&t, 2000) == NULL);
 
-	/* a full leaf: after a remove the free bits lead back to the slot, through every layer */
+	/* after a remove the free bits lead back to the slot */
 	CHECK(destroy(&t, 7, idr_remove_locked) == 0 && destroy(&t, 7, idr_remove_locked) == EINVAL);
 	CHECK(idr_alloc(&t, &obj[7], 1, 0, GFP_NOWAIT) == 7);
+
+	/* two full leaves, from id 0 on: the layer above has to learn that the second one has a free slot again */
+	memset(&t, 0, sizeof(t));
+	for (i = 0; i < 64; i++)
+		CHECK(idr_alloc(&t, &obj[i], 0, 0, GFP_NOWAIT) == i);
+	CHECK(destroy(&t, 40, idr_remove_locked) == 0);
+	CHECK(idr_alloc(&t, &obj[40], 0, 0, GFP_NOWAIT) == 40 && idr_alloc(&t, &obj[64], 0, 0, GFP_NOWAIT) == 64);
 
 	/* 4095 handles, each destroyed twice and out of order: no panic, and each object comes out exactly once */
 	memset(&t, 0, sizeof(t));

@@ -214,6 +214,7 @@ static int taskqueue_start_threads(struct taskqueue **q, int n, int pri, const c
 #define callout_stop(c) _callout_stop_safe(c, 0)
 #define callout_drain(c) _callout_stop_safe(c, CS_DRAIN)
 #define callout_pending(c) (((c)->c_iflags & CALLOUT_PENDING) != 0)
+#define callout_active(c) (((c)->c_flags & CALLOUT_ACTIVE) != 0)
 #define MS 1000000ull
 static struct callout a, b, d, e;
 static struct lock_object la;
@@ -247,8 +248,8 @@ order_and_moves(void)
 	callout_init(&d, 1);
 	callout_init(&e, 1);
 	fresh();
-	CHECK(callout_stop(&a) == -1);
-	CHECK(arm(&a, 30 * MS, note, "a") == 0);
+	CHECK(callout_stop(&a) == -1 && !callout_active(&a));
+	CHECK(arm(&a, 30 * MS, note, "a") == 0 && callout_active(&a));
 	CHECK(arm(&b, 10 * MS, note, "b") == 0);
 	CHECK(arm(&d, 20 * MS, note, "d") == 0);
 	CHECK(arm(&e, 10 * MS, note, "e") == 0);	/* the time of b: runs after it */
@@ -257,7 +258,13 @@ order_and_moves(void)
 	run_until(t0 + 100 * MS);
 	CHECK(strcmp(ids, "beda") == 0 && on_time(0, 10 * MS) && on_time(1, 10 * MS));
 	CHECK(on_time(2, 20 * MS) && on_time(3, 30 * MS));
-	CHECK(callout_stop(&a) == -1);
+	/* active says that nobody stopped it since it was armed, so a run does not end it; i915's forcewake reset asks */
+	CHECK(callout_active(&a) && callout_stop(&a) == -1 && !callout_active(&a));
+	/* a point in time, not a distance */
+	fresh();
+	CHECK(callout_reset_sbt_on(&a, nstosbt(t0 + 7 * MS), 0, note, "a", -1, C_ABSOLUTE) == 0);
+	run_until(t0 + 50 * MS);
+	CHECK(nran == 1 && on_time(0, 7 * MS));
 	/* equal times keep the order they were armed in, whichever end of the queue the search starts from */
 	fresh();
 	arm(&a, 10 * MS, note, "a");
@@ -382,6 +389,79 @@ drained(void *arg)
 	give_turn(1, 1);
 	CHECK(draining && waits == 2);
 }
+static void needs_lock(void *arg) { CHECK(la.held); note(arg); }
+static void drain_comes(void) { drain_starts(); CHECK(draining && waits == 1); }
+/* the drain comes while the callout waits for its lock, or when its handler is done and the lock is not free yet. It has
+ * to wait in both cases, because the owner frees the lock after the drain */
+static void
+drains_around_the_lock(int with_level)
+{
+	drain_level = with_level;
+	_callout_init_lock(&a, &la, 0);
+	for (int i = 0; i < 2; i++) {
+		fresh();
+		arm(&a, MS, needs_lock, "a");
+		*(i == 0 ? &at_lock : &at_unlock) = drain_comes;
+		run_until(t0 + 2 * MS);
+		CHECK(nran == 1 && !la.held);
+		CHECK(drain_ends() == -1 && !callout_pending(&a) && !callout_active(&a));
+		run_until(t0 + 50 * MS);
+		CHECK(nran == 1);
+	}
+}
+/* the drain still waits when a third CPU arms a again and the second run begins: it waits for that one too, and that run
+ * may not arm itself either */
+static int second_run;
+static void
+runs_twice(void *arg)
+{
+	note(arg);
+	if (!second_run) {
+		second_run = 1;
+		drain_comes();
+		return;
+	}
+	give_turn(1, 1);
+	CHECK(draining && waits == 2);
+	CHECK(arm(&a, MS, note, "x") == 0 && !callout_pending(&a));
+}
+static void
+drains_over_two_runs(int with_level)
+{
+	drain_level = with_level;
+	callout_init(&a, 1);
+	second_run = 0;
+	fresh();
+	arm(&a, MS, runs_twice, "a");
+	run_until(t0 + 2 * MS);
+	CHECK(nran == 1 && arm(&a, MS, runs_twice, "a") == 0);
+	run_until(t0 + 10 * MS);
+	CHECK(nran == 2);
+	CHECK(drain_ends() == -1 && !callout_pending(&a) && !callout_active(&a));
+	run_until(t0 + 50 * MS);
+	CHECK(nran == 2);
+}
+/* the handler has armed itself again when the drain comes: the drain takes that off and still waits for the handler */
+static void
+rearms(void *arg)
+{
+	note(arg);
+	CHECK(arm(&a, MS, note, "x") == 0);
+	drain_comes();
+	give_turn(1, 1);
+	CHECK(draining && waits == 2);
+}
+static void
+drains_an_armed_one(int with_level)
+{
+	drain_level = with_level;
+	callout_init(&a, 1);
+	fresh();
+	arm(&a, MS, rearms, "a");
+	run_until(t0 + 50 * MS);
+	CHECK(nran == 1);
+	CHECK(drain_ends() == 1 && !callout_pending(&a) && !callout_active(&a));
+}
 static void drain_and_free(void) { r1 = callout_drain(&a); la.dead = 1; }
 static void
 drains(int with_level)
@@ -402,7 +482,7 @@ drains(int with_level)
 	arm(&a, MS, drained, "a");
 	run_until(t0 + 2 * MS);
 	CHECK(arm(&a, 5 * MS, note, "x") == 0 && callout_pending(&a));
-	CHECK(drain_ends() == 1 && !callout_pending(&a));
+	CHECK(drain_ends() == 1 && !callout_pending(&a) && !callout_active(&a));
 	run_until(t0 + 50 * MS);
 	CHECK(nran == 1);
 	CHECK(arm(&a, MS, note, "a") == 0);	/* the drain is over: it can be armed again */
@@ -514,6 +594,11 @@ main(void)
 	with_a_lock();
 	drains(0);
 	drains(1);	/* in an irq_work function: preemption is off */
+	for (int i = 0; i < 2; i++) {
+		drains_around_the_lock(i);
+		drains_over_two_runs(i);
+		drains_an_armed_one(i);
+	}
 	random_ops();
 	requests();
 	/* as late as it gets: no overflow on the way */

@@ -73,5 +73,9 @@ main(void)
 	CHECK(w == other && w != v && allocs == 3 && frees == 1 && w[255].a == 9);
 	CHECK(xg_dpcpu_block(&two, sizeof(two)) == w && xg_dpcpu_block(&one, sizeof(one)) == v && allocs == 3);
 	CHECK(irq_on && xg_dpcpu_lock == 0);
+
+	/* a caller that has interrupts off already gets them back that way */
+	irq_on = 0;
+	CHECK(xg_dpcpu_block(&one, sizeof(one)) == v && !irq_on);
 	return bad;
 }

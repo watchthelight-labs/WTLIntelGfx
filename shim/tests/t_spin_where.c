@@ -29,8 +29,29 @@ static unsigned long long clock_ns = 1000;	/* 0 would read as "not started" */
 static unsigned long long mach_absolute_time(void) { return clock_ns; }
 static void absolutetime_to_nanoseconds(unsigned long long t, unsigned long long *ns) { *ns = t; }
 static void cpu_spinwait(void) { printf("t_spin_where: somebody waits for the record\n"); exit(1); }
-static int atomic_cmpset_acq_int(volatile u_int *p, u_int o, u_int n) { return *p == o ? (*p = n, 1) : 0; }
-static void atomic_store_rel_int(volatile u_int *p, u_int v) { CHECK(*p == 1); *p = v; }
+static void (*before_lock)(void);
+static int
+atomic_cmpset_acq_int(volatile u_int *p, u_int o, u_int n)
+{
+	void (*f)(void) = before_lock;
+
+	before_lock = NULL;
+	if (f != NULL)
+		f();
+	return *p == o ? (*p = n, 1) : 0;
+}
+static void (*after_unlock)(void);
+static void
+atomic_store_rel_int(volatile u_int *p, u_int v)
+{
+	void (*f)(void) = after_unlock;
+
+	CHECK(*p == 1);
+	*p = v;
+	after_unlock = NULL;
+	if (f != NULL)
+		f();
+}
 
 #include "t_spin_where.inc"
 
@@ -51,6 +72,16 @@ where(const char *want)
 	if (strcmp(b, want) != 0)
 		printf("\"%s\", not \"%s\"\n", b, want);
 	return strcmp(b, want) == 0;
+}
+
+/* another CPU enters a longer wait between a CPU's look at the maximum and its lock of the record */
+static void
+another_cpu(void)
+{
+	xg_spin_max_us = 900000;
+	xg_spin_max_kind = "mtx";
+	xg_spin_max_file = "b.c";
+	xg_spin_max_line = 5;
 }
 
 int
@@ -99,5 +130,20 @@ main(void)
 	CHECK(panics > 0);
 	irq_on = 1;
 	CHECK(where("sleepq bucket at ?:77") && irq_on && xg_spin_max_lock == 0);
+	before_lock = another_cpu;
+	turns(&c, 1000, "sleepq bucket", NULL, 77);
+	CHECK(xg_spin_max_us == 900000 && where("mtx at b.c:5"));
+
+	/* the reader: a longer wait is entered right before it has the lock, or right after it gave it back */
+	xg_spin_max_us = 7; xg_spin_max_kind = "spin mtx"; xg_spin_max_file = "a.c"; xg_spin_max_line = 3;
+	before_lock = another_cpu;
+	{ char t[72]; CHECK(xg_spin_where(t, sizeof(t)) == 900000 && strcmp(t, "mtx at b.c:5") == 0); }
+	xg_spin_max_us = 7; xg_spin_max_kind = "spin mtx"; xg_spin_max_file = "a.c"; xg_spin_max_line = 3;
+	after_unlock = another_cpu;
+	{ char t[72]; CHECK(xg_spin_where(t, sizeof(t)) == 7 && strcmp(t, "spin mtx at a.c:3") == 0); }
+
+	/* a reader that has interrupts off already gets them back that way */
+	irq_on = 0;
+	CHECK(where("mtx at b.c:5") && !irq_on);
 	return bad;
 }
