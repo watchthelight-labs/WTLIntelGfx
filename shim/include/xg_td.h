@@ -28,7 +28,7 @@ extern "C" {
 #define XG_TD_KTHREAD	(-2)		/* the same, for a kthread: with no task_struct yet */
 int	xg_td_enter(int pid);
 void	xg_td_leave(void);
-/* "in use N (K by kernel threads), most M, free F; refused R, kept K, lost L" for debug.xegfx_threads */
+/* "in use N (K by kernel threads), most M, free F; refused R, left busy B, lost L" for debug.xegfx_threads */
 void	xg_td_diag(char *buf, unsigned long len);
 
 #ifdef __cplusplus

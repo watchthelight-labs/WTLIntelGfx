@@ -167,7 +167,8 @@ full(void)
 	CHECK(blocks == 0);
 	at_block = one_leaves;
 	born(&t[n]);
-	CHECK(xg_td_enter(XG_TD_MUST) == 0 && blocks == 1);
+	first = xg_td_refused;
+	CHECK(xg_td_enter(XG_TD_MUST) == 0 && blocks == 1 && xg_td_refused == first);
 	had[5] = curthread;	/* t[n] has it now, t[5] is out */
 	/* curthread alone cannot fail and cannot wait, so it gets the rest, and past that the Mac stops */
 	for (u_int i = n + 1; i < n + 1 + XG_TD_MAX - XG_TD_WAIT; i++) {
