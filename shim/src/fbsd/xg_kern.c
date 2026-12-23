@@ -125,9 +125,10 @@ static volatile u_int xg_dpcpu_lock;
 void *
 xg_dpcpu_block(const void *tmpl, unsigned long size)
 {
-	void *blk = NULL;
-	int i;
+	void *blk = NULL, *mine;
+	int en, i;
 
+	en = ml_set_interrupts_enabled(0);	/* the owner of this lock must not be switched out, see xg_mem.c */
 	xg_spin_lock(&xg_dpcpu_lock);
 	for (i = 0; i < XG_DPCPU_MAX && xg_dpcpu[i].tmpl != NULL; i++)
 		if (xg_dpcpu[i].tmpl == tmpl) {
@@ -135,27 +136,30 @@ xg_dpcpu_block(const void *tmpl, unsigned long size)
 			break;
 		}
 	xg_spin_unlock(&xg_dpcpu_lock);
+	ml_set_interrupts_enabled(en);
 	if (blk != NULL)
 		return (blk);
-	blk = IOMallocZero(size * XG_MAXCPU);
-	if (blk == NULL)
+	mine = IOMallocZero(size * XG_MAXCPU);
+	if (mine == NULL)
 		panic("xegfx: no memory for per-CPU data");
 	for (int c = 0; c < XG_MAXCPU; c++)
-		memcpy((char *)blk + c * size, tmpl, size);
+		memcpy((char *)mine + c * size, tmpl, size);
+	en = ml_set_interrupts_enabled(0);
 	xg_spin_lock(&xg_dpcpu_lock);
 	for (i = 0; i < XG_DPCPU_MAX && xg_dpcpu[i].tmpl != NULL; i++)
 		if (xg_dpcpu[i].tmpl == tmpl)
 			break;
 	if (i == XG_DPCPU_MAX)
 		panic("xegfx: too many DPCPU variables");
-	if (xg_dpcpu[i].tmpl == tmpl) {
-		IOFree(blk, size * XG_MAXCPU);
-		blk = xg_dpcpu[i].blk;
-	} else {
-		xg_dpcpu[i].blk = blk;
+	if (xg_dpcpu[i].tmpl == NULL) {
+		xg_dpcpu[i].blk = mine;
 		xg_dpcpu[i].tmpl = tmpl;
 	}
+	blk = xg_dpcpu[i].blk;
 	xg_spin_unlock(&xg_dpcpu_lock);
+	ml_set_interrupts_enabled(en);
+	if (blk != mine)	/* another thread was first */
+		IOFree(mine, size * XG_MAXCPU);
 	return (blk);
 }
 
