@@ -7,7 +7,7 @@
  */
 // extract: shim/src/fbsd/xg_task.c xg_callout_arm xg_callout_run callout_init _callout_init_lock callout_reset_sbt_on
 // extract: shim/src/fbsd/xg_task.c _callout_stop_safe xg_task_init
-#include <setjmp.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,7 +66,7 @@ static struct callout_tailq xg_co_q = TAILQ_HEAD_INITIALIZER(xg_co_q);
 static struct mtx xg_co_mtx;
 static struct callout *xg_co_cur;
 static int xg_co_state, xg_co_drain;
-static void (*at_dequeue)(void), (*at_return)(void), (*at_lock)(void), (*at_unlock)(void), (*at_pause)(void);
+static void (*at_dequeue)(void), (*at_return)(void), (*at_lock)(void), (*at_unlock)(void);
 static void
 fire_hook(void (**h)(void))
 {
@@ -96,13 +96,37 @@ xg_lock_release(struct lock_object *lo)
 	lo->held = 0;
 	fire_hook(&at_unlock);
 }
+/*
+ * A second CPU for a drain that has to wait. One of the two runs at a time: the drain hands the turn back when it
+ * waits, and goes on from there when it gets the turn again.
+ */
+static pthread_mutex_t turn_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn_cv = PTHREAD_COND_INITIALIZER;
+static int turn, draining, drain_ret, waits;	/* turn 1: the drain's */
+static __thread int is_drain;
+static void
+give_turn(int to, int come_back)
+{
+	pthread_mutex_lock(&turn_mtx);
+	turn = to;
+	pthread_cond_broadcast(&turn_cv);
+	while (come_back && turn == to)
+		pthread_cond_wait(&turn_cv, &turn_mtx);
+	pthread_mutex_unlock(&turn_mtx);
+}
+static void
+drain_waits(void)
+{
+	CHECK(!xg_co_mtx.held);
+	if (!is_drain)
+		panic("t_callout.c: a drain waits for nothing");
+	waits++;
+	give_turn(0, 1);
+}
 static int
 pause_sbt(const char *w, sbintime_t sbt, sbintime_t pr, int flags)
 {
-	CHECK(!xg_co_mtx.held);
-	if (at_pause == NULL)
-		panic("t_callout.c: a drain waits for nothing");
-	at_pause();
+	drain_waits();
 	return (0);
 }
 
@@ -315,19 +339,43 @@ with_a_lock(void)
 	CHECK(nran == 1 && !la.held);
 }
 
-static jmp_buf out_of_drain;
-static void rearm_and_leave(void) { r2 = arm(&a, MS, note, "x"); longjmp(out_of_drain, 1); }
+static pthread_t drain_thread;
+static void *
+drain_on_its_cpu(void *arg)
+{
+	is_drain = 1;
+	drain_ret = callout_drain(&a);
+	draining = 0;
+	give_turn(0, 0);
+	return (NULL);
+}
+static void
+drain_starts(void)
+{
+	draining = 1;
+	waits = 0;
+	pthread_create(&drain_thread, NULL, drain_on_its_cpu, NULL);
+	give_turn(1, 1);
+}
+static int
+drain_ends(void)
+{
+	give_turn(1, 1);
+	if (draining)
+		panic("t_callout.c: the drain still waits");
+	pthread_join(drain_thread, NULL);
+	return (drain_ret);
+}
 /* the handler of a runs here, and another CPU drains a: the drain has to wait, and a may not arm itself meanwhile */
 static void
 drained(void *arg)
 {
 	note(arg);
-	at_pause = rearm_and_leave;
-	if (setjmp(out_of_drain) == 0) {
-		callout_drain(&a);
-		CHECK(!"the drain waits for the handler");
-	}
-	at_pause = NULL;
+	drain_starts();
+	CHECK(draining && waits == 1);
+	r2 = arm(&a, MS, note, "x");
+	give_turn(1, 1);
+	CHECK(draining && waits == 2);
 }
 static void drain_and_free(void) { r1 = callout_drain(&a); la.dead = 1; }
 static void
@@ -339,7 +387,16 @@ drains(void)
 	arm(&a, MS, drained, "a");
 	run_until(t0 + 2 * MS);
 	CHECK(nran == 1 && r2 == 0 && !callout_pending(&a));
+	CHECK(drain_ends() == -1);
 	CHECK(callout_drain(&a) == -1);
+	run_until(t0 + 50 * MS);
+	CHECK(nran == 1);
+	/* the handler is done, the drain still sleeps, and a third CPU arms a: the drain has to take it off the queue */
+	fresh();
+	arm(&a, MS, drained, "a");
+	run_until(t0 + 2 * MS);
+	CHECK(arm(&a, 5 * MS, note, "x") == 0 && callout_pending(&a));
+	CHECK(drain_ends() == 1 && !callout_pending(&a));
 	run_until(t0 + 50 * MS);
 	CHECK(nran == 1);
 	CHECK(arm(&a, MS, note, "a") == 0);	/* the drain is over: it can be armed again */

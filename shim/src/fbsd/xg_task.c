@@ -402,6 +402,7 @@ _callout_stop_safe(struct callout *c, int flags)
 	int r = -1;
 
 	mtx_lock_spin(&xg_co_mtx);
+again:
 	c->c_flags &= ~CALLOUT_ACTIVE;
 	if (c->c_iflags & CALLOUT_PENDING) {	/* the thread call stays armed; it finds nothing due and looks again */
 		TAILQ_REMOVE(&xg_co_q, c, c_links.tqe);
@@ -409,11 +410,12 @@ _callout_stop_safe(struct callout *c, int flags)
 		r = 1;
 	}
 	if (flags & CS_DRAIN) {
-		while (xg_co_cur == c) {
+		if (xg_co_cur == c) {
 			xg_co_drain = 1;
 			mtx_unlock_spin(&xg_co_mtx);
 			pause_sbt("cdrain", SBT_1MS, 0, 0);
 			mtx_lock_spin(&xg_co_mtx);
+			goto again;	/* its handler may have ended long ago, and anybody could arm it since */
 		}
 	} else if (xg_co_cur == c && xg_co_state == XG_CO_WAIT) {
 		xg_co_state = XG_CO_OFF;
