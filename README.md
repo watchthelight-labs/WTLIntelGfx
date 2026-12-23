@@ -58,6 +58,14 @@ On Alder Lake and Raptor Lake, [rodgod-rr/XeGfx-intel-drivers](https://github.co
 
 XeGfx is not a GPU driver written from scratch. FreeBSD's [drm-kmod](https://github.com/freebsd/drm-kmod) already runs i915 on a non-Linux kernel through LinuxKPI, a layer that implements the Linux kernel API on top of FreeBSD's. XeGfx adds a small FreeBSD-kernel-API layer for XNU underneath LinuxKPI, so drm core and i915 build as one kext with their sources almost untouched. In userspace, Mesa's ANV Vulkan driver talks to it through a patched libdrm, and a Metal-to-Vulkan plugin runs on ANV. The plugin and the Metal accelerator kext are forks of NullMoth's NVIDIA driver, carried here from [WTLNvidiaGfx](https://github.com/watchthelight-labs/WTLNvidiaGfx), so this repository holds the whole Intel driver, kernel to Metal. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) walks through each layer.
 
+Whose code is whose, by folder (`NOTICE` has the licence of each):
+
+- **Written for XeGfx (BSD 2-Clause):** `shim/`, `kext/`, `harness/`, `build/`, `tools/`, `docs/`, `kexts/XeGfxIntelFB`, and the scripts in `userland/`. The files in `xkpi/` marked "written for this fork" in `xkpi/NOTICE.md` are ours too, under the MIT licence of the i915 code they sit next to.
+- **NullMoth Systems' nvidia-macos-driver, forked and changed for Intel (PolyForm Noncommercial 1.0.0):** `plugin/` (the Metal plugin), `kexts/XeGfxAccel`, `kexts/XeGfxAGDC`, `kexts/NMIntelFB`, `userland/patches/*-macos.patch`, the test tools `vkprobe.c`, `drmlist.c` and `fill.comp` in `userland/tools/`, and the dma-buf, sync_file and fence-unwrap files in `xkpi/`. This is the Metal side. Our changes in these files stay under the same licence, and no commercial use is allowed.
+- **Other people's code that XeGfx builds against or carries:** the i915 and DRM core code (Intel and the Linux kernel, mostly MIT) through FreeBSD's drm-kmod, and FreeBSD's LinuxKPI (BSD). Both are fetched at build time; `xkpi/` keeps changed copies of a few of their files, listed in `xkpi/NOTICE.md`. Mesa and libdrm (MIT) are patched by `userland/patches/*-xegfx.patch`. `translator/` is a fork of steelbrain's metal2vulkan (LGPL-3.0).
+
+The kernel side of the Intel GPU, that is the shim that lets i915 run on XNU, the staged bring-up and the framebuffer kext XeGfxIntelFB, is not NullMoth's work. The Metal accelerator, the AGDC service, the plugin and the NMIntelFB framebuffer are.
+
 ## Status (2026-10-28)
 
 It works, for hours at a time. On the test laptop the Intel GPU runs real work for the kernel and for user processes, Vulkan and Metal both draw correctly, and since N-285 (2026-10-24) WindowServer composites the whole desktop on the Intel GPU through Metal and keeps it on the built-in panel, with the Dock's glass effect rendering. Since 0.0.45 that desktop stays up: 1, 2, 4 and 5.6 hours on N-296 to N-299, the longer runs under a disk and Metal load script, and 0.0.46 fixed the panic the 5.6 h run hit at restart (I-121). One panic is still open: a CPU rendezvous timeout (I-116) that comes back after hours of heavy disk reads (N-304). On 2026-10-28 the same 0.0.46 build passed N-305 on macOS 26.7.2 (25G332) unchanged: stages 1-7 and WindowServer stable on the Intel GPU. The drawing glitches on that desktop (I-119) are mostly fixed in the NvGfx `xe` plugin: on N-311 the cursor no longer draws as a square and Terminal text shows everywhere, after WindowServer got framebuffer fetch. What is left is bands of backdrop colour along full-width rows while typing; the fix for that is built but not yet tested on the Intel panel.
@@ -230,14 +238,18 @@ build/build_xegfx.sh          # XeGfx.kext into out/: objects, licence gate, lin
 build/build_xegfxaccel.sh     # XeGfxAccel.kext, the Metal accelerator
 build/build_xegfxintelfb.sh   # XeGfxIntelFB.kext
 build/build_xegfxagdc.sh      # XeGfxAGDC.kext
-build/build_nmintelfb.sh      # NMIntelFB.kext, the boot framebuffer on the iGPU
+build/build_nmintelfb.sh      # NMIntelFB.kext, the boot framebuffer on the iGPU (installed only with XEGFX_NMINTELFB=1)
 build/build_plugin.sh         # the Metal plugin, NVMTLDriver (RELEASE=1 for a release build)
 build/build_xlate.sh          # libnvmtl_translate.dylib, Metal AIR to SPIR-V
 userland/scripts/build_*.sh   # libdrm, Mesa ANV and the Vulkan loader
 sudo tools/install.sh         # into the auxiliary kernel collection (XEGFX_MODE=uninstall to remove)
 ```
 
-Kexts and the plugin land in `~/src/XeGfx-build` (`OUTROOT`, `XEGFX_OUT`). `build/xeaccel-pkg` and `build/xeintelfb-pkg` hold install scripts that swap one kext in the auxiliary collection and keep a backup. `tools/kpi_split.py` and the link check use [WTLKcAbi](https://github.com/watchthelight-labs/WTLKcAbi), expected in `~/src/kcabi`.
+Kexts and the plugin land in `~/src/XeGfx-build` (`OUTROOT`, `XEGFX_OUT`). `build/xeaccel-pkg` and `build/xeintelfb-pkg` hold install scripts that swap one kext in the auxiliary collection and keep a backup. `tools/link.sh` stops when the GuC firmware `mtl_guc_70.bin` is missing from the linux-firmware checkout (`XEGFX_FW`); `XEGFX_NO_FW=1` links without it.
+
+`tools/install.sh` installs NMIntelFB only with `XEGFX_NMINTELFB=1`, because it outranks XeGfxIntelFB and takes every Intel display device; the last line of the script lists the framebuffer kexts that ended up installed. The install scripts put the old kexts back when the collection build fails, and they refuse to install while a XeGfx kext is loaded. These kexts load again at every boot, so a reboot does not lift that: set `XEGFX_FORCE=1` to go on anyway (the running copy then stays the old one until the next boot). An uninstall is never refused.
+
+`tools/kpi_split.py` and the link check use [WTLKcAbi](https://github.com/watchthelight-labs/WTLKcAbi), expected in `~/src/kcabi`.
 
 ## Layout
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the planner against recorded machines: for every probe upload that holds an Intel iGPU trace and the eDP
 panel's EDID, plan from the EDID and compare each register with the value Linux's driver wrote on that machine.
-A machine passes only when every planned register matches its recording.
+A machine passes when no recorded register differs from the plan and at least one planned register was recorded.
 
 usage: igfx_check.py <folder of probe upload zips> [--verbose]"""
 import glob
@@ -40,10 +40,10 @@ def check(f, trace_name, edid_name, vbt_name=None):
     try:
         timing = P.preferred_timing(edid)
     except ValueError:
-        return "no-timing", None, None
+        return "no-timing", None, None, 0
     ver = P.display_version(last.get("_DEVICE", 0))
     if ver is None:
-        return "unknown-device", None, None
+        return "unknown-device", None, None, 0
     want = P.plan(timing, ver)
     # the transcoder Linux used for the panel: the one whose active size is the panel's
     for t in "ABCD":
@@ -73,24 +73,31 @@ def check(f, trace_name, edid_name, vbt_name=None):
                     got["DPLL0_CFGCR0"], got["DPLL0_CFGCR1"] = last.get("DPLL0_CFGCR0"), last.get("DPLL0_CFGCR1")
             diff = {k: (want[k], got[k]) for k in want if got.get(k) is not None and got[k] != want[k]}
             missing = [k for k in want if got.get(k) is None]
-            return t, diff, missing
-    return None, None, None
+            return t, diff, missing, len(want)
+    return None, None, None, 0
+
+
+def verdict(diff, missing, planned):
+    """A panel passes when no recorded register differs and at least one planned register was recorded. A register the
+    trace never wrote (BLC_PWM_PCH_CTL2 on some generations) is named but does not fail the panel; a trace that recorded
+    none of them has an empty diff and used to pass."""
+    return not diff and len(missing) < planned
 
 
 if __name__ == "__main__":
     total = passed = 0
     for z, f, tr, ed, vb in machines(sys.argv[1]):
-        t, diff, missing = check(f, tr, ed, vb)
+        t, diff, missing, planned = check(f, tr, ed, vb)
         if t in (None, "no-timing", "unknown-device"):
             if t:
                 print("SKIP %-60s %s" % (tr.split("/")[0][:60], t))
             continue   # Linux did not drive the panel from the iGPU on this machine (MUX set to the NVIDIA card)
         total += 1
-        ok = not diff
+        ok = verdict(diff, missing, planned)
         passed += ok
         name = tr.split("/")[0][:60]
         print("%s %-60s transcoder %s%s%s" % ("PASS" if ok else "FAIL", name, t,
                                                "" if ok else " " + ", ".join("%s want 0x%x got 0x%x" % (k, a, b) for k, (a, b) in diff.items()),
-                                               (" (not written: %s)" % ",".join(missing)) if missing and "--verbose" in sys.argv else ""))
+                                               (" (not recorded: %s)" % ",".join(missing)) if missing and (not ok or "--verbose" in sys.argv) else ""))
     print("%d/%d recorded panels match the plan" % (passed, total))
     sys.exit(0 if total and passed == total else 1)

@@ -28,6 +28,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSData.h>
+#include <IOKit/IONVRAM.h>
 #define NMIFB_GUARD_VAR "nmintelfb-starts"
 static unsigned nmifbGuardStarts(IORegistryEntry *o)
 {
@@ -41,16 +42,29 @@ static bool nmifbGuardTripped()
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return false;
     bool t = nmifbGuardStarts(o) >= 2; o->release(); return t;
 }
-static void nmifbGuardCount()
+static bool nmifbGuardCount()
+{
+    IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return false;
+    bool written = false;
+    unsigned char n = (unsigned char)(nmifbGuardStarts(o) + 1);
+    if (OSData *d = OSData::withBytes(&n, 1)) { if ((written = o->setProperty(NMIFB_GUARD_VAR, d))) IFBLOG("boot guard: start %u without WindowServer so far (off after 2)", n); d->release(); }
+    if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o)) nv->sync();   // a hang right after the start must not lose the count
+    o->release();
+    return written;
+}
+// A start that returned false has not hung: it takes back the count it wrote, so clean declines never add up to the two
+// starts that switch the driver off (nothing clears the count once the driver is off).
+static void nmifbGuardUndo()
 {
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
-    unsigned char n = (unsigned char)(nmifbGuardStarts(o) + 1);
-    if (OSData *d = OSData::withBytes(&n, 1)) { if (o->setProperty(NMIFB_GUARD_VAR, d)) IFBLOG("boot guard: start %u without WindowServer so far (off after 2)", n); d->release(); }
+    unsigned n = nmifbGuardStarts(o);
+    unsigned char m = (unsigned char)(n ? n - 1 : 0);
+    if (OSData *d = OSData::withBytes(&m, 1)) { if (o->setProperty(NMIFB_GUARD_VAR, d)) IFBLOG("boot guard: start declined, count back to %u", m); d->release(); }
+    if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o)) nv->sync();
     o->release();
 }
 // Step breadcrumb (I-090: a hang that left no log): each stage writes "nmintelfb-step" and syncs NVRAM at once, so the
 // next boot reads the last stage reached with `nvram nmintelfb-step`. Boot-arg nmintelfbstop=N declines at stage N.
-#include <IOKit/IONVRAM.h>
 static bool nmifbStep(unsigned n, const char *tag)
 {
     char b[64]; snprintf(b, sizeof b, "%u %s", n, tag);
@@ -70,7 +84,12 @@ static void nmifbGuardClear()
 {
     static bool done; if (done) return; done = true;
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
-    o->removeProperty(NMIFB_GUARD_VAR); o->release(); IFBLOG("boot guard cleared: WindowServer is active on the panel");
+    // removeProperty does not reach NVRAM (XeGfxIntelFB N-283): the count stayed, and good boots added up to the two
+    // starts that switch the driver off. A zero count is written the way the count itself is.
+    unsigned char z = 0;
+    if (OSData *d = OSData::withBytes(&z, 1)) { if (o->setProperty(NMIFB_GUARD_VAR, d)) IFBLOG("boot guard cleared: WindowServer is active on the panel"); d->release(); }
+    if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o)) nv->sync();
+    o->release();
 }
 
 // kmutil places a kext in a kernel collection only with a _kmod_info symbol (Xcode generates it; this build does not)
@@ -128,6 +147,7 @@ class NMIntelFB : public IOFramebuffer {
     OSDeclareDefaultStructors(NMIntelFB)
     IOPCIDevice *fPCI = nullptr;
     IOMemoryMap *fMMIO = nullptr;
+    IOLock *fSurfLock = nullptr;       // one thread maps the surface; callPlatformFunction can come from two
     IOMemoryMap *fSurfMap = nullptr;   // write-combined CPU view of the scan-out surface (NVIDIA frames land here)
     // WindowServer paces an accelerated display on its VBL interrupt: the NVIDIA display pipe completes each frame on it.
     // Without one the first frame never completed and WindowServer stalled every display (in testing, the
@@ -149,7 +169,7 @@ class NMIntelFB : public IOFramebuffer {
     void armVbl() {
         fVblTimer = thread_call_allocate(vblFire, this);
         if (fVblTimer) { uint64_t d; clock_interval_to_deadline((uint32_t)(fFrameNs / 1000), kMicrosecondScale, &d); fVblNext = d; thread_call_enter_delayed(fVblTimer, d); }
-        IFBLOG("vbl timer %s", fVblTimer ? "armed (60 Hz)" : "ALLOCATE FAILED");
+        IFBLOG("vbl timer %s (frame %llu ns)", fVblTimer ? "armed" : "ALLOCATE FAILED", (unsigned long long)fFrameNs);
     }
 #ifdef NMINTELFB_VIRTUAL
     IOBufferMemoryDescriptor *fVBuf = nullptr;
@@ -184,6 +204,7 @@ private:
 
     uint32_t rd(uint32_t off) const { return *(volatile uint32_t *)(fRegs + off); }
     bool adoptFirmwareMode();
+    void freeSurfLock() { if (fSurfLock) { IOLockFree(fSurfLock); fSurfLock = nullptr; } }
     // nmintelfbcache=1 write-combined, 2 cache-inhibited, else IOKit's default for device memory
     void mapSurface() {
         unsigned c = 0; PE_parse_boot_argn("nmintelfbcache", &c, sizeof c);
@@ -373,10 +394,15 @@ bool NMIntelFB::start(IOService *provider)
     if (!fVBuf || fVBuf->prepare() != kIOReturnSuccess) { IFBLOG("virtual: no contiguous buffer"); OSSafeReleaseNULL(fVBuf); return false; }
     bzero(fVBuf->getBytesNoCopy(), fVBuf->getLength());
     fApertureBase = fVBuf->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone); fApertureLen = fVBuf->getLength();
-    if (!IOFramebuffer::start(provider)) { fVBuf->complete(); OSSafeReleaseNULL(fVBuf); return false; }
-    fSurfMap = fVBuf->map();
+    // IOFramebuffer::start finds its shared controller through IOFBDependentID, so both go in first: set later, the
+    // controller is null until open() and a power change queued at boot faults on it (upstream nvidia-macos-driver #555)
     setProperty("IOFBDependentID", 0x4E56524D00000001ull, 64);
     setProperty("IOFBDependentIndex", 4ull, 32);
+    fSurfLock = IOLockAlloc();   // before the framebuffer is published: a call for the surface can come from then on
+    if (!fSurfLock || !IOFramebuffer::start(provider)) { freeSurfLock(); fVBuf->complete(); OSSafeReleaseNULL(fVBuf); return false; }
+    IOLockLock(fSurfLock);
+    if (!fSurfMap) fSurfMap = fVBuf->map();
+    IOLockUnlock(fSurfLock);
     if (IOWorkLoop *wl = getWorkLoop()) {
         fTimer = IOTimerEventSource::timerEventSource(this, [](OSObject *o, IOTimerEventSource *t) {
             ((NMIntelFB *)o)->sample(); t->setTimeoutMS(2000); });
@@ -415,14 +441,17 @@ bool NMIntelFB::start(IOService *provider)
         fApertureBase = cbase; fSurf = 0; fApertureLen = (IOPhysicalLength)fRowBytes * fHeight;
     }
     if (nmifbStep(7, "framebuffer start")) { OSSafeReleaseNULL(fMMIO); fRegs = nullptr; return false; }
-    nmifbGuardCount();   // only a start that is about to publish can fail WindowServer; a clean decline is not a strike
-    if (!IOFramebuffer::start(provider)) { OSSafeReleaseNULL(fMMIO); fRegs = nullptr; return false; }
+    // only a start that is about to publish can fail WindowServer; a clean decline is not a strike
+    bool counted = nmifbGuardCount();
+    // both properties go in before IOFramebuffer::start, as in the virtual path above
+    setProperty("IOFBDependentID", 0x4E56524D00000001ull, 64);
+    setProperty("IOFBDependentIndex", 4ull, 32);
+    fSurfLock = IOLockAlloc();   // before the framebuffer is published, as above
+    if (!fSurfLock || !IOFramebuffer::start(provider)) { if (counted) nmifbGuardUndo(); freeSurfLock(); OSSafeReleaseNULL(fMMIO); fRegs = nullptr; return false; }
     // Head 4 of the NVIDIA accelerator (NVAccel): WindowServer composites this panel on the NVIDIA card and the
     // display pipe copies each frame into fSurfMap. Without NVAccel the panel stays a plain framebuffer.
     // The kernel mapping of the surface is made only when NVAccel asks for the scanout (head 4 copy path): a
     // write-combined map of the DSM framebuffer in start() hung the machine twice (I-090, stage 8).
-    setProperty("IOFBDependentID", 0x4E56524D00000001ull, 64);
-    setProperty("IOFBDependentIndex", 4ull, 32);
     setProperty("NMIntelFBPipe", fPipe, 32);
     setProperty("NMIntelFBDisplayVersion", fVer, 32);
     setProperty("built-in", kOSBooleanTrue);   // the panel is the laptop's own (kConnectionFlags says so too)
@@ -442,6 +471,7 @@ void NMIntelFB::stop(IOService *provider)
     // thread_call_cancel_wait is not exported to kexts: cancel and retry the free until the callback is out (as NVRMFB)
     if (fVblTimer) { thread_call_cancel(fVblTimer); while (!thread_call_free(fVblTimer)) { thread_call_cancel(fVblTimer); IOSleep(5); } fVblTimer = nullptr; }
     OSSafeReleaseNULL(fSurfMap); OSSafeReleaseNULL(fMMIO); fRegs = nullptr;
+    freeSurfLock();
     IOFramebuffer::stop(provider);
 }
 
@@ -495,9 +525,12 @@ IOReturn NMIntelFB::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1
     if (fn && fn->isEqualTo(NVRM_VRAM_FN_SCANOUT)) {
         NVRMVramRequest *r = (NVRMVramRequest *)p1;
         if (!r || r->version != NVRM_VRAM_ABI_VERSION) return kIOReturnBadArgument;
+        if (fSurfLock) IOLockLock(fSurfLock);
         if (!fSurfMap) mapSurface();
-        if (!fSurfMap) return kIOReturnNotReady;
-        r->kva = (void *)fSurfMap->getVirtualAddress();
+        IOMemoryMap *sm = fSurfMap;
+        if (fSurfLock) IOLockUnlock(fSurfLock);
+        if (!sm) return kIOReturnNotReady;
+        r->kva = (void *)sm->getVirtualAddress();
         r->phys = 0; r->actualSize = 0;
         r->width = fWidth; r->height = fHeight; r->pitch = fRowBytes;
         return kIOReturnSuccess;

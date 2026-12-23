@@ -42,15 +42,23 @@ step(const char *what, int rc)
 	return rc;
 }
 
+/* EINTR and EAGAIN are retried, but not for ever: a node that always answers EAGAIN would hang the guard that runs us */
 static int
 io(unsigned long cmd, void *arg)
 {
-	int r;
+	int r, tries = 0;
 
 	do
 		r = ioctl(fd, cmd, arg);
-	while (r == -1 && (errno == EINTR || errno == EAGAIN));
+	while (r == -1 && (errno == EINTR || errno == EAGAIN) && ++tries < 100);
 	return r;
+}
+
+/* does a reply of 'length' bytes hold the header and num engines of 'each' bytes? */
+static int
+engines_fit(long length, unsigned long head, unsigned long each, unsigned num)
+{
+	return length >= 0 && (unsigned long)length >= head && num <= ((unsigned long)length - head) / each;
 }
 
 static int
@@ -190,6 +198,8 @@ main(int argc, char **argv)
 	info = calloc(1, (size_t)qi.length);
 	qi.data_ptr = (uint64_t)(uintptr_t)info;
 	if (step("query engines", info == NULL || io(DRM_IOCTL_I915_QUERY, &q) || qi.length <= 0 ? -1 : 0) != 0)
+		return 2;
+	if (step("engine list fits its reply", qi.length >= (long)sizeof(*info) && engines_fit(qi.length, sizeof(*info), sizeof(info->engines[0]), info->num_engines) ? 0 : -1) != 0)
 		return 2;
 	for (unsigned i = 0; i < info->num_engines; i++) {
 		struct i915_engine_class_instance *e = &info->engines[i].engine;

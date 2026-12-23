@@ -19,6 +19,10 @@ done
 # firmware linked into the binary, so no daemon round trip is needed (empty table without linux-firmware)
 FW=${XEGFX_FW:-$HOME/src/xe-src/linux-firmware}
 FWS="mtl_guc_70.bin"
+# a kext without the GuC firmware loads and then cannot start the GPU: say so now instead of linking an empty table
+if [ "${XEGFX_NO_FW:-0}" != 1 ]; then
+  for f in $FWS; do [ -f "$FW/$f" ] || { echo "STOP: $FW/$f is missing (set XEGFX_FW to the linux-firmware checkout, or XEGFX_NO_FW=1 to link without it)"; exit 1; }; done
+fi
 { printf '.section __DATA,__const\n.p2align 3\n.globl _xg_fw_embedded\n_xg_fw_embedded:\n'
   i=0; for f in $FWS; do [ -f "$FW/$f" ] || continue
     printf '.quad n%d, d%d, e%d - d%d\n' $i $i $i $i; i=$((i+1)); done

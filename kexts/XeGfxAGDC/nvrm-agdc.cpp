@@ -138,7 +138,28 @@ public:
 };
 OSDefineMetaClassAndStructors(NVDADeviceControl, AppleGraphicsDeviceControl)
 
-static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
+#ifdef NMX_XEGFX
+// The one timing record this kext carries is the 2560x1600 165 Hz panel of one laptop model (subsystem 17AA:3E38), as
+// NVRMFB publishes it for the same panel in Discrete (N-182 NVRMTiming); the firmware sets that mode on the iGPU too.
+// On any other machine the panel is a different one, and reporting this record would hand CoreDisplay a wrong link and
+// scaler size, so there is no record to give and the query is declined.
+static bool agdcIsLegion(uint16_t subVendor, uint16_t subDevice) { return subVendor == 0x17AA && subDevice == 0x3E38; }
+static const uint32_t *agdcFallbackTiming(bool legion)
+{
+    static const uint32_t panel[NVK5_TIMING_WORDS] = { NVK5_TIMING_TAG, 782710000u, 2560, 2640, 2672, 2720,
+                                                       1600, 1670, 1678, 1744, 165000, 0, 1 };
+    return legion ? panel : NULL;
+}
+static bool agdcHostIsLegion(IOService *pci)
+{
+    OSData *sv = pci ? OSDynamicCast(OSData, pci->getProperty("subsystem-vendor-id")) : NULL;
+    OSData *si = pci ? OSDynamicCast(OSData, pci->getProperty("subsystem-id")) : NULL;
+    if (!sv || !si || sv->getLength() < 2 || si->getLength() < 2) return false;
+    return agdcIsLegion(*(const uint16_t *)sv->getBytesNoCopy(), *(const uint16_t *)si->getBytesNoCopy());
+}
+#endif
+
+static IOReturn nvdaK5Answer(IOService *pci, IOService *fb, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
     IOService *slot[kAgdcMaxFB]; unsigned nh = gAgdcNFB;
     if (nh == 0 || nh > kAgdcMaxFB) { slot[0] = fb; nh = 1; } else for (unsigned i = 0; i < nh; i++) slot[i] = gAgdcFB[i];
@@ -149,12 +170,10 @@ static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in,
         if (d) { have = true; tBytes = d->getLength(); bzero(t[i], sizeof t[i]); if (tBytes == sizeof t[i]) memcpy(t[i], d->getBytesNoCopy(), sizeof t[i]); }
         OSSafeReleaseNULL(o);
 #ifdef NMX_XEGFX
-        // Apple's boot framebuffer has no timing record: the built-in panel's native mode, as NVRMFB publishes it for
-        // the same panel in Discrete (N-182 NVRMTiming), which the firmware also sets on the iGPU
+        // Apple's boot framebuffer has no timing record: use the one this kext knows for the Legion's panel, else decline
         if (!have) {
-            static const uint32_t panel[NVK5_TIMING_WORDS] = { NVK5_TIMING_TAG, 782710000u, 2560, 2640, 2672, 2720,
-                                                               1600, 1670, 1678, 1744, 165000, 0, 1 };
-            memcpy(t[i], panel, sizeof panel); have = true; tBytes = sizeof panel;
+            const uint32_t *panel = agdcFallbackTiming(agdcHostIsLegion(pci));
+            if (panel) { memcpy(t[i], panel, sizeof t[i]); have = true; tBytes = sizeof t[i]; }
         }
 #endif
         h[i].t = have ? t[i] : NULL; h[i].tBytes = tBytes;
@@ -266,7 +285,7 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
     if (cmd == NVK5_CMD_FBCAPEX && xegfxFbcapexAnswer(in, inSize, out, outSize)) return kIOReturnSuccess;
 #endif
     if (gAgdcK5 && (cmd == NVK5_CMD_LINKCONFIG || cmd == NVK5_CMD_FBCAPEX)) {
-        IOReturn k5 = nvdaK5Answer(fFB, cmd, in, inSize, out, outSize);
+        IOReturn k5 = nvdaK5Answer(fPci, fFB, cmd, in, inSize, out, outSize);
         if (k5 != kIOReturnUnsupported) return k5;
     }
     OSAddAtomic64(1, &gAgdcUnsupported); gAgdcLastRefused = (int)cmd;
@@ -288,15 +307,21 @@ static void nvdaAgdcTargets(IOService **pci, IOService **fb)
 {
     *pci = nullptr; *fb = nullptr;
     OSDictionary *m = IOService::serviceMatching(AGDC_FB_CLASS); if (!m) return;
-    IOService *f = IOService::copyMatchingService(m); m->release(); if (!f) return;
-    IOService *p = f->getProvider(); int hops = 0;
-    while (p && !p->metaCast("IOPCIDevice") && hops++ < 8) p = p->getProvider();
-    if (!p || !p->metaCast("IOPCIDevice")) { f->release(); return; }
+    OSIterator *it = IOService::getMatchingServices(m); m->release(); if (!it) return;
+    // every match is looked at: a framebuffer of another GPU can be listed ahead of ours
+    OSObject *o;
+    while (!*fb && (o = it->getNextObject())) {
+        IOService *f = OSDynamicCast(IOService, o); if (!f) continue;
+        IOService *p = f->getProvider(); int hops = 0;
+        while (p && !p->metaCast("IOPCIDevice") && hops++ < 8) p = p->getProvider();
+        if (!p || !p->metaCast("IOPCIDevice")) continue;
 #ifdef NMX_XEGFX
-    { OSData *v = OSDynamicCast(OSData, p->getProperty("vendor-id"));
-      if (!v || v->getLength() < 2 || *(const uint16_t *)v->getBytesNoCopy() != AGDC_VENDOR_ID) { f->release(); return; } }
+        { OSData *v = OSDynamicCast(OSData, p->getProperty("vendor-id"));
+          if (!v || v->getLength() < 2 || *(const uint16_t *)v->getBytesNoCopy() != AGDC_VENDOR_ID) continue; }
 #endif
-    gAgdcFBRef = f; *fb = f; *pci = p;
+        f->retain(); gAgdcFBRef = f; *fb = f; *pci = p;
+    }
+    it->release();
 }
 
 static int gAgdcScanLogged = 0;
@@ -341,6 +366,18 @@ static void nvdaAgdcScan(IOService *pci)
 
 static SInt32 gAgdcBusy = 0;
 static void nvdaAgdcWorkBody(void);
+// AppleGraphicsDeviceControl_re.h declares the base class with the size it has in one macOS build (0x110). Our class
+// adds fields behind it, so on a build where the real class is another size they would overlay its members: derive
+// from it only when the size the OS registered for the class is the one the header assumes.
+static bool agdcBaseSizeOk(unsigned long have, unsigned long ours) { return have && have == ours; }
+static unsigned long agdcBaseSizeInKernel(void)
+{
+    const OSSymbol *n = OSSymbol::withCStringNoCopy("AppleGraphicsDeviceControl");
+    const OSMetaClass *mc = n ? OSMetaClass::getMetaClassWithName(n) : nullptr;
+    unsigned long sz = mc ? mc->getClassSize() : 0;
+    if (n) n->release();
+    return sz;
+}
 static void nvdaAgdcWork(thread_call_param_t, thread_call_param_t)
 {
     OSIncrementAtomic(&gAgdcBusy); nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
@@ -350,6 +387,11 @@ static void nvdaAgdcWorkBody(void)
     if (gAgdcWant == 1 && !gAgdc) {
         IOService *pci = nullptr, *fb = nullptr; nvdaAgdcTargets(&pci, &fb);
         if (!pci || !fb) { gAgdcState = -1; FBLOG("AGDC: no PCI device or no framebuffer yet (pci %p fb %p)", pci, fb); return; }
+        if (!agdcBaseSizeOk(agdcBaseSizeInKernel(), sizeof(AppleGraphicsDeviceControl))) {
+            gAgdcState = -6;
+            FBLOG("AGDC: the OS's AppleGraphicsDeviceControl is %lu bytes, this build assumes %lu: not starting", agdcBaseSizeInKernel(), (unsigned long)sizeof(AppleGraphicsDeviceControl));
+            nvdaAgdcDropFB(); return;
+        }
         nvdaAgdcScan(pci);
         NVDADeviceControl *d = OSTypeAlloc(NVDADeviceControl);
         if (!d) { gAgdcState = -2; FBLOG("AGDC: alloc failed"); nvdaAgdcDropFB(); return; }

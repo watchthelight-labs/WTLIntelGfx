@@ -48,6 +48,57 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   no longer needs contiguous memory. Mountainatic/ArrowWhatever reported such failures after a long uptime.
   If that allocation itself fails, the shim now panics (`M_WAITOK`) where it used to return `-ENOMEM`; this is much
   rarer than the old contiguous-memory failure. Not run on hardware.
+- NMIntelFB sets `IOFBDependentID` and `IOFBDependentIndex` before `IOFramebuffer::start`. IOGraphics looks up the
+  shared controller in `start`; with the property set afterwards the controller stayed null until the first open, and
+  a power change queued at boot could fault on it (NullMoth's nvidia-macos-driver issue 555 shows the panic on other
+  laptops). Not run on hardware: check that the kernel log of a boot with NMIntelFB shows the panel published and no
+  panic in `IOFramebuffer::powerStateWillChangeTo`.
+- NMIntelFB takes its boot guard count back when `IOFramebuffer::start` fails. The count is written before the start
+  so that a hang cannot lose it, but a start that returns false has not hung, and after two such starts in a row the
+  guard switched the driver off with nothing left to clear it. A boot that hangs still counts. Not run on hardware,
+  and a failing `IOFramebuffer::start` cannot be forced: after a normal boot `nvram nmintelfb-starts` has to read 0
+  (WindowServer cleared it), and if a start ever fails the log shows "boot guard: start declined, count back to".
+- XeGfxIntelFB does the same: a start whose `IONDRVFramebuffer::start` returns false takes back its `xeintelfb-starts`
+  count. Before, two such starts left a count of 2, which `probe` reads as two failed boots: it declined at the next
+  probe, and for good if the Mac was reset before the 120 s clear ran. Not run on hardware: after a normal boot
+  `nvram xeintelfb-starts` reads 0 once the kext has been up for 120 s, and the log shows "boot guard: start declined,
+  count back to" if a start ever fails.
+- The plists of the framebuffer kexts declare the libraries they import: XeGfxIntelFB `com.apple.kpi.mach`
+  (thread_call and clock functions) and NMIntelFB `com.apple.kpi.unsupported` (IODTNVRAM); its virtual-panel build also
+  `com.apple.kpi.bsd` (sysctl). Before, the import check failed for all three. XeGfxIntelFB no longer asks for `OSBundleRequired` Root: it is installed into the auxiliary
+  collection, where the key does nothing, and it could put the kext in a collection without IONDRVSupport. Built, not
+  run on hardware.
+- NMIntelFB clears its boot guard with a zero count, as XeGfxIntelFB does, and both write NVRAM to disk.
+  `removeProperty` does not reach NVRAM, so the count of one start per good boot stayed, and the second good boot
+  turned the driver off on the third. Built, not run on hardware.
+- XeGfxIntelFB: when the frame counter did not move, every timing was compared with zero and the slowest one won, so a
+  panel with a 165 Hz and a 60 Hz timing was reported at 60 Hz. The preferred timing is used now. NMIntelFB logs the
+  frame period it uses, not a fixed 60 Hz. Built, not run on hardware.
+- XeGfxAccel: the matching dictionary of the DRM client and of the two NVRM lookups is released after
+  `waitForMatchingService`, which leaked one per call while the service was missing. The Intel build no longer maps
+  BAR0 of the Intel GPU to read the NVIDIA temperature register every 250 ms and publish it as `Temperature(C)`. The
+  swap copy and the content probe stay inside the source buffer and, on Intel, the scan-out aperture. The boot
+  framebuffer aperture is mapped once under a lock, and the GPU address lock is created once, in `start`. Built, not
+  run on hardware.
+- NMIntelFB maps the scan-out surface under one lock, so two NVAccel threads can no longer map it twice and leak one
+  mapping. The lock exists before the framebuffer is published. Built, not run on hardware.
+- XeGfxAGDC: the 2560x1600 165 Hz timing of one laptop is given only when the PCI subsystem is 17AA:3E38; other
+  machines decline the K5 link and scaler queries instead of getting the wrong panel. It checks every
+  IONDRVFramebuffer for an Intel parent, not just the first one in the registry. It does not start on an OS whose
+  `AppleGraphicsDeviceControl` has a size other than 0x110, and logs why. Built, not run on hardware.
+- `igfx_check.py` fails a panel when the trace recorded none of the planned registers; before, an empty diff counted
+  as a match. A planned register the trace never wrote is still named but does not fail the panel.
+- The installers (`tools/install.sh` and the two package installers) keep a copy of each kext they replace and put it
+  back when the build or any command fails. They stop while a XeGfx kext is loaded unless `XEGFX_FORCE=1`.
+  `install.sh` installs NMIntelFB only with `XEGFX_NMINTELFB=1` and lists the framebuffer kexts it installed.
+  `build_xegfx.sh` creates `out/` first, and `link.sh` stops when the GuC firmware is missing unless `XEGFX_NO_FW=1`.
+  The package installers name the right uninstall switch (`XEINTELFB_MODE`, `XEACCEL_MODE`). Host tests only, not run
+  on a Mac.
+- `xgprobe` stops retrying EAGAIN after 100 tries and checks the engine count against the length of the reply. A host
+  test (`tools/tests/test_xgprobe.sh`) covers the two functions `io()` and `engines_fit()`. The tool itself was not
+  built or run on a Mac, because it needs libdrm headers.
+- README says which folders were written for XeGfx, which are NullMoth's driver changed for Intel, and which come from
+  other projects.
 
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 

@@ -99,5 +99,5 @@ sysctl -b debug.xegfx_log
 
 - The DRM render node exists in the code but has not been exercised; ANV needs a small userspace transport shim (sync_file emulation, mapping by ioctl, PCI identity) before it can talk to it.
 - The Metal side (an accelerator and the plugin's Intel path) lives in NvGfx and has not run on Intel yet.
-- Display ownership (a flip-only framebuffer that adopts the firmware's mode) is a separate kext in NvGfx (NMIntelFB) and is untested.
+- Display ownership (a flip-only framebuffer that adopts the firmware's mode) is the NMIntelFB kext (`kexts/NMIntelFB`). It matches every Intel display device and outranks XeGfxIntelFB, so `tools/install.sh` installs it only with `XEGFX_NMINTELFB=1`. It has not been run on every machine.
 - The xe driver (Lunar Lake, Battlemage, Panther Lake) is not built yet; it comes after i915 works.
