@@ -24,7 +24,7 @@ drm-kmod's `i915_init()` copies `intel_graphics_stolen_base` and `intel_graphics
 |---|---|---|---|
 | Gen11 to Gen12 (ICL, EHL, JSL, TGL, RKL, ADL, RPL) | config 0xC0/0xC4, low 20 bits masked | GGC (0x50) GMS field: 0x00-0xef in 32 MiB steps, 0xf0-0xfe in 4 MiB steps from 4 MiB | yes, `i915_gem_stolen_smem_setup` |
 | Graphics IP 12.70+ (MTL, ARL) | same read, for the log only | same GGC decode (valid 0x00-0x04, 0xf0-0xfe) | no: `HAS_LMEMBAR_SMEM_STOLEN` takes DSM from LMEMBAR (BAR2) at offset 8 MiB and sizes it from GGC itself; `GEN6_DSMBASE` (MMIO 0x1080C0) is the direct-access base |
-| older than Gen11 | not probed, globals stay 0 | | |
+| any other ID (older than Gen11, or newer than the lists) | not probed, globals stay 0 | | |
 
 The device list comes from drm-kmod's `pciids.h`, so new IDs arrive with a drm-kmod update. A zero base forces the size to 0, which i915 reads as "no stolen memory".
 
