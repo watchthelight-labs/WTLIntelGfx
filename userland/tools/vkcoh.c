@@ -11,6 +11,7 @@
 #ifndef N
 #define N 4096
 #endif
+#define MUST(x) do { VkResult r_ = (x); if (r_) { printf("  type %u: %.32s: %d\n", type, #x, r_); return -1; } } while (0)
 
 static int run(VkPhysicalDevice pd, VkDevice dev, VkQueue q, uint32_t type, VkMemoryPropertyFlags fl)
 {
@@ -21,39 +22,39 @@ static int run(VkPhysicalDevice pd, VkDevice dev, VkQueue q, uint32_t type, VkMe
     VkDeviceMemory mem;
     uint32_t *v;
 
-    if (vkCreateBuffer(dev, &bci, NULL, &buf)) return -1;
+    MUST(vkCreateBuffer(dev, &bci, NULL, &buf));
     vkGetBufferMemoryRequirements(dev, buf, &mr);
     if (!(mr.memoryTypeBits & (1u << type))) { vkDestroyBuffer(dev, buf, NULL); return -2; }
     VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, type };
-    if (vkAllocateMemory(dev, &mai, NULL, &mem)) return -3;
+    MUST(vkAllocateMemory(dev, &mai, NULL, &mem));
     vkBindBufferMemory(dev, buf, mem, 0);
-    vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&v);
+    MUST(vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&v));
     memset(v, 0, N * 4);	/* the CPU now holds these lines */
     VkMappedMemoryRange rng = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, NULL, mem, 0, VK_WHOLE_SIZE };
     if (!(fl & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) vkFlushMappedMemoryRanges(dev, 1, &rng);
 
     VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, fill_spv_len, (const uint32_t *)fill_spv };
     VkShaderModule sm;
-    vkCreateShaderModule(dev, &smi, NULL, &sm);
+    MUST(vkCreateShaderModule(dev, &smi, NULL, &sm));
     VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b };
     VkDescriptorSetLayout dsl;
-    vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl);
+    MUST(vkCreateDescriptorSetLayout(dev, &dli, NULL, &dsl));
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 0, NULL };
     VkPipelineLayout pl;
-    vkCreatePipelineLayout(dev, &pli, NULL, &pl);
+    MUST(vkCreatePipelineLayout(dev, &pli, NULL, &pl));
     VkComputePipelineCreateInfo cpi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main", NULL },
         pl, VK_NULL_HANDLE, 0 };
     VkPipeline pipe;
-    vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpi, NULL, &pipe);
+    MUST(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpi, NULL, &pipe));
     VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
     VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 1, 1, &ps };
     VkDescriptorPool dp;
-    vkCreateDescriptorPool(dev, &dpi, NULL, &dp);
+    MUST(vkCreateDescriptorPool(dev, &dpi, NULL, &dp));
     VkDescriptorSetAllocateInfo dsa = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, dp, 1, &dsl };
     VkDescriptorSet ds;
-    vkAllocateDescriptorSets(dev, &dsa, &ds);
+    MUST(vkAllocateDescriptorSets(dev, &dsa, &ds));
     VkDescriptorBufferInfo dbi = { buf, 0, VK_WHOLE_SIZE };
     VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, ds, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         NULL, &dbi, NULL };
@@ -61,10 +62,10 @@ static int run(VkPhysicalDevice pd, VkDevice dev, VkQueue q, uint32_t type, VkMe
 
     VkCommandPoolCreateInfo cpci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, 0 };
     VkCommandPool pool;
-    vkCreateCommandPool(dev, &cpci, NULL, &pool);
+    MUST(vkCreateCommandPool(dev, &cpci, NULL, &pool));
     VkCommandBufferAllocateInfo cba = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
     VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(dev, &cba, &cmd);
+    MUST(vkAllocateCommandBuffers(dev, &cba, &cmd));
     VkCommandBufferBeginInfo cbb = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
     vkBeginCommandBuffer(cmd, &cbb);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
@@ -77,7 +78,7 @@ static int run(VkPhysicalDevice pd, VkDevice dev, VkQueue q, uint32_t type, VkMe
     vkEndCommandBuffer(cmd);
     VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     VkFence f;
-    vkCreateFence(dev, &fci, NULL, &f);
+    MUST(vkCreateFence(dev, &fci, NULL, &f));
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cmd, 0, NULL };
     VkResult r = vkQueueSubmit(q, 1, &si, f);
     if (r == VK_SUCCESS) r = vkWaitForFences(dev, 1, &f, VK_TRUE, 2000000000ull);
@@ -121,15 +122,17 @@ int main(void)
     vkGetDeviceQueue(dev, 0, 0, &q);
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(pd, &mp);
-    int worst = 0;
+    int worst = 0, failed = 0, ran = 0;
     for (uint32_t t = 0; t < mp.memoryTypeCount; t++) {
         VkMemoryPropertyFlags fl = mp.memoryTypes[t].propertyFlags;
         if (!(fl & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) { printf("  type %u flags 0x%x: not host visible\n", t, fl); continue; }
         int b = run(pd, dev, q, t, fl);
+        if (b == -1) failed++;	/* -2: this type cannot hold the buffer */
+        if (b >= 0) ran++;
         if (b > worst) worst = b;
     }
-    printf("vkcoh: %s\n", worst ? "STALE LINES" : "OK");
+    printf("vkcoh: %s\n", worst ? "STALE LINES" : failed || !ran ? "FAILED" : "OK");
     vkDestroyDevice(dev, NULL);
     vkDestroyInstance(inst, NULL);
-    return worst ? 3 : 0;
+    return worst ? 3 : failed || !ran ? 4 : 0;
 }

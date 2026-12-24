@@ -34,7 +34,7 @@ int main(void)
         if (r != VK_SUCCESS) { failed++; continue; }
         /* Compile a real compute pipeline: proves the chip's shader compiler (ACO / Intel brw/elk) runs on macOS. */
         VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, fill_spv_len, (const uint32_t *)fill_spv };
-        VkShaderModule sm;
+        VkShaderModule sm = VK_NULL_HANDLE;
         VkDescriptorSetLayoutBinding b = { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL };
         VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b };
         VkDescriptorSetLayout dsl;

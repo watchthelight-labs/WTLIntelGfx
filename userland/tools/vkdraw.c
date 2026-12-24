@@ -21,15 +21,18 @@ static uint32_t mem_type(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFla
     for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
         if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
             return i;
-    return UINT32_MAX;
+    printf("no memory type in 0x%x has the flags 0x%x\n", bits, want);
+    exit(4);
 }
 
 static VkShaderModule shader(VkDevice dev, const unsigned char *code, unsigned int len)
 {
     VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, len, (const uint32_t *)code };
     VkShaderModule m = VK_NULL_HANDLE;
+    VkResult r = vkCreateShaderModule(dev, &ci, NULL, &m);
 
-    printf("  vkCreateShaderModule         %d\n", vkCreateShaderModule(dev, &ci, NULL, &m));
+    printf("  vkCreateShaderModule         %d\n", r);
+    if (r != VK_SUCCESS) exit(1);
     return m;
 }
 
