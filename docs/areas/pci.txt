@@ -67,7 +67,7 @@ rman_get_rid
 bus_get_domain
 first_msi_irq
 num_msi_irqs
-intr_drain
+_intr_drain
 bus_alloc_resource_desc
 bus_deactivate_resource_desc
 bus_release_resource_desc
