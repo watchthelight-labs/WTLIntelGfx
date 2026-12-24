@@ -1119,10 +1119,14 @@ _start(kmod_info_t *ki, void *)
 extern "C" kern_return_t
 _stop(kmod_info_t *, void *)
 {
-	if (gStage > 0)
-		return KERN_FAILURE;	/* no teardown yet */
+	/* No teardown yet. xg_progress is set when a stage starts, so a stage that failed or still runs counts too: its
+	 * threads and the 20 ms interrupts-off checker would run code that is gone. */
+	if (gStage > 0 || xg_progress != 0)
+		return KERN_FAILURE;
 	for (auto *o : gOids)
 		sysctl_unregister_oid(o);
+	if (gIrqoffCall)
+		thread_call_free(gIrqoffCall);	/* only a stage arms it */
 	thread_call_free(gWdogCall);
 	thread_call_cancel(gHoldCall);
 	thread_call_free(gHoldCall);
