@@ -1,6 +1,6 @@
 # VM shim design (xg_vm)
 
-`shim/src/fbsd/xg_vm.c` gives drm-kmod, TTM, i915 GEM and LinuxKPI the FreeBSD VM they expect: `struct vm_page`, VM objects with radix tries of pages, a direct map, `pmap_qenter`, `pmap_mapdev_attr`, `kmem_alloc_contig` and the device pager. `shim/src/xnu/xg_vm.cpp` holds the IOKit half behind the C header `shim/include/xg_vm_xnu.h`. Nothing here has run yet.
+`shim/src/fbsd/xg_vm.c` gives drm-kmod, TTM, i915 GEM and LinuxKPI the FreeBSD VM they expect: `struct vm_page`, VM objects with radix tries of pages, a direct map, `pmap_qenter`, `pmap_mapdev_attr`, `kmem_alloc_contig` and the device pager. `shim/src/xnu/xg_vm.cpp` holds the IOKit half behind the C header `shim/include/xg_vm_xnu.h`. Stages 1 to 7 have run on it (0.0.48, on the Legion and on testers' machines); the changelog names the later changes that have not run on hardware.
 
 ## Pages
 
@@ -15,6 +15,7 @@ Run kinds:
 | pages | `vm_page_alloc_noobj*`, object pages (`vm_page_grab*`) | DMAP (`PHYS_TO_DMAP`) |
 | kmem | `kmem_alloc_contig` | the IOBMD's own kernel mapping, with the requested cache mode |
 | fictitious | `vm_phys_fictitious_reg_range` (GTT aperture) | none; mapped on demand |
+| user | `vm_fault_quick_hold_pages`: one run per wired page of a process | none; mapped on demand |
 
 Physical limits: `low`, `high`, `alignment` and `boundary` are checked after the allocation. `high` and `alignment` become the IOBMD physical mask; a block that misses the other limits is released and the call fails.
 
@@ -24,7 +25,7 @@ The IOBMD per allocation is simple and costs a kernel map entry and an OSObject 
 
 ## Direct map
 
-LinuxKPI's `page_address`, `kmap`, the scatterlist code and `memremap` reach RAM through `PHYS_TO_DMAP`. XNU gives kexts no direct map of RAM, so the shim's `machine/vmparam.h` turns the DMAP macros into lookups: `PHYS_TO_DMAP(pa)` returns the kernel address of the IOKit allocation backing the shim's page run, or, for a page the shim did not allocate, a one-page IOKit mapping made on first use and kept; `DMAP_TO_PHYS` goes through `pmap_kextract`, which finds both kinds in the kernel-address trie; `VIRT_IN_DMAP` is true for exactly those addresses. `kva_layout.dmap_low/high` are 0. Only public IOKit calls are used. `linux_free_kmem` sends page addresses to `kmem_free` (they lie in the kernel map range on XNU), which frees them as pages.
+LinuxKPI's `page_address`, `kmap`, the scatterlist code and `memremap` reach RAM through `PHYS_TO_DMAP`. XNU gives kexts no direct map of RAM, so the shim's `machine/vmparam.h` turns the DMAP macros into lookups: `PHYS_TO_DMAP(pa)` returns the kernel address of the IOKit allocation backing the shim's page run, or, for a page the shim did not allocate, a one-page IOKit mapping made on first use and kept until the restart (nothing removes it, also not when the user run or the fictitious range it belongs to goes away, so the number grows with the distinct pages touched); `DMAP_TO_PHYS` goes through `pmap_kextract`, which finds both kinds in the kernel-address trie; `VIRT_IN_DMAP` is true for exactly those addresses. `kva_layout.dmap_low/high` are 0. Only public IOKit calls are used. `linux_free_kmem` sends page addresses to `kmem_free` (they lie in the kernel map range on XNU), which frees them as pages.
 
 `kva_layout` is read by consumers before they call into the shim, so it must be set first. A kext constructor in `xg_vm.c` runs `xg_vm_init()`, and the kext start should call it as well (it is idempotent).
 
@@ -33,12 +34,13 @@ A page run's kernel mapping is write-back. `pmap_page_set_memattr` records the a
 ## Kernel VA
 
 - `kmem_alloc_contig` / `kmem_free`: a kmem run, returned through the IOBMD's kernel address.
+- `xg_vm_vmap_pa` / `xg_vm_vunmap`: what LinuxKPI's `vmap()` uses (`xkpi/src/lkpi/linux_page.c`). The pages go to an address IOKit picks, neighbours joined into one range, and a list finds the mapping again for `vunmap()`. It does not go through `kva_alloc` and `pmap_qenter`, because the overlay below fails on Tahoe: i915's first `vmap` panicked there (N-221).
 - `pmap_mapdev_attr` / `pmap_unmapdev`: `IOMemoryDescriptor::withAddressRanges` over the physical range plus `createMappingInTask(kernel_task, kIOMapAnywhere | cache)`.
 - Every kernel mapping of physical ranges (`vmap`, the overlay in `pmap_qenter`) is wired and unwired right after `createMappingInTask`. IOKit enters only the first page of each physical segment, and a page first touched under a spinlock cannot be faulted in (issue #26), so the wire enters all of them in thread context without reading them (device memory). If the wire fails, the mapping fails. The stage 1 self test maps nine pages from three ranges (3 + 1 + 5) and asks `pmap_find_phys` for every page before anything touches them; the overlay in `pmap_qenter` has no self test of its own.
 - `kva_alloc` reserves VA by mapping a pageable `IOBufferMemoryDescriptor` (`IOGuardPageMemoryDescriptor` is not in the kext KPI sets). `pmap_qenter(va, pages, n)` maps each group of pages with the same `pat_mode` over it with `kIOMapOverwrite`, which replaces the reservation's entries in place (fixed address, `vmf_overwrite` in `IOMemoryDescriptor::memoryReferenceMap`). `pmap_qremove` overwrites the range with a fresh mapping of the reservation's own backing (`kIOMapUnique`). `kva_free` releases the reservation, which unmaps the whole range. Overwrite mappings do not unmap when released (`doUnmap` skips them), so their IOKit objects can be dropped once their range is overwritten. Unlike FreeBSD, an empty slot reads as a zero page instead of faulting, so a stray access through a removed mapping is not caught. This path may block and must not run under a spin mutex.
 - `pmap_kextract`: DMAP arithmetic, then the shim's own ranges (a pctrie keyed by kernel address), then IOKit (`withAddressRange` + `prepare` + `getPhysicalSegment`), which may block.
 
-Unverified on hardware: overwrite mappings in `kernel_map` on Tahoe, and IOKit physical descriptors over managed RAM pages. Both are the first things to test at X3.
+On hardware (N-221, Tahoe): IOKit refuses the overwrite mapping over a `kva_alloc` reservation, and `pmap_qenter` panics when that happens. `kva_alloc`, `pmap_qenter` and `pmap_qremove` are still there for a caller that needs them; `vmap()` is not one any more.
 
 ## Objects
 
@@ -46,20 +48,15 @@ Unverified on hardware: overwrite mappings in `kernel_map` on Tahoe, and IOKit p
 
 ## User memory (X5)
 
-None of this exists yet, and each entry point fails cleanly instead of panicking, because userspace can reach them:
+**GEM objects in a process.** XNU has no kext API for a lazily faulted device pager, so a mapping is made whole. The `'N' 0x40` and `0x41` ioctls on the DRM node map and unmap (`xkpi/src/i915/xg_i915_map.c`, described in `HOW-IT-WORKS.md`): the object's pages are pinned and `xg_vm_x_map_user` maps them into the calling task with an `IOMemoryDescriptor`. The pin and an object reference last until the mapping goes away, and closing the node removes its mappings.
+
+**User pages in the driver.** `vm_fault_quick_hold_pages` serves userptr and `get_user_pages`. `xg_vm_x_hold_user` wires the range of the calling process with `IOMemoryDescriptor::withAddressRange` and `prepare()` and returns the physical pages. Each page gets a one-page user run, so `PHYS_TO_VM_PAGE` finds it and the wire counts work. The last `vm_page_unwire` of a page frees its run, and the last run of a hold completes the wiring. A page that is held twice is wired again on its run. A page the shim itself allocated is refused, and userspace sees EFAULT.
+
+What does not exist fails cleanly instead of panicking, because userspace can reach it:
 
 - `vm_mmap_object` (DRM mmap through the cdev pager) returns ENODEV, `vm_map_find` (legacy `I915_GEM_MMAP`) returns `KERN_NO_SPACE`.
-- `vm_fault_quick_hold_pages` returns -1 and `pmap_extract_and_hold` NULL, so userptr and `get_user_pages` fail with EFAULT.
-- `pmap_page_is_mapped` is false and `pmap_remove_all` does nothing, which is true while no user mappings exist.
-
-What GEM mmap needs from the XNU side:
-
-1. Mapping. XNU has no kext API for a lazily faulted device pager, so the cdev pager object is populated eagerly: call `cdev_pg_populate` (MGTDEVICE, i915's `vm_fault` path) or `cdev_pg_fault` (DEVICE) for every page of the range at mmap time, collect the physical addresses, build an `IOMemoryDescriptor` over them (`kIOMemoryTypePhysical64`) and map it with `createMappingInTask(current_task(), kIOMapAnywhere | cache)`, the cache mode from the object's `memattr` (WC for GTT and WC mmaps). Swap objects (`vm_map_find`) map their wired shmem pages the same way.
-2. Lifetime. The `IOMemoryMap` has to live until the process unmaps, and the pages must not be freed while it exists. That needs a per-mapping record holding the map, a reference on the VM object and a wiring on each page, released from a hook when the task unmaps or exits (the DRM node's close or an `IOUserClient` teardown, depending on how the fd area exposes the node).
-3. Invalidation. `zap_vma_ptes`, `unmap_mapping_range` and i915's fence and GTT revocation call `pmap_remove_all` / `cdev_mgtdev_pager_free_pages` to drop user PTEs. With eager mappings this means redirecting or tearing down the `IOMemoryMap` (`IOMemoryMap::redirect` or `unmap`) and making `pmap_page_is_mapped` report the mapping.
-4. Faults. Lazy faults (needed for GTT mmaps whose backing moves) would need a real XNU memory object pager, which kexts cannot create. Eager mapping plus redirect on revocation is the plan; the fallback is mapping the object through an `IOUserClient::clientMemoryForType` path in the fd area.
-
-User page holds (userptr) need `IOMemoryDescriptor::withAddressRange(addr, len, dir, current_task())` plus `prepare()` to wire, a per-hold run in the page trie so `PHYS_TO_VM_PAGE` finds the pages, and `complete()` when the last page is unwired.
+- `pmap_extract_and_hold` returns NULL; nothing in the GPU stack uses single-page lookups.
+- `pmap_page_is_mapped` is false and `pmap_remove_all` does nothing: nothing can revoke a user mapping, which is why it holds its pin.
 
 ## Known limits
 
