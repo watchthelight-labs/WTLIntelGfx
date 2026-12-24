@@ -914,16 +914,33 @@ xg_fmt(char *out, size_t len, const char *fmt, va_list *ap)
 			continue;
 		}
 		const char *q = p + 1;
-		char spec[32];
+		char spec[48];
+		size_t sl = 0;
 		int lng = 0, n = 0;
 
-		while (*q && strchr("-+ #0", *q))
-			q++;
-		while (*q == '*' || (*q >= '0' && *q <= '9') || *q == '.')
-			q++;
+		/* spec is the conversion with the number in place of each '*', which takes its int from the arguments; what
+		 * does not fit is left out, with room kept for the length letters and the conversion */
+		spec[sl++] = '%';
+		for (; *q && strchr("-+ #0", *q); q++)
+			if (sl < 8)
+				spec[sl++] = *q;
+		for (; *q == '*' || (*q >= '0' && *q <= '9') || *q == '.'; q++) {
+			if (*q == '*') {
+				int v = va_arg(*ap, int);
+
+				if (v < 0 && spec[sl - 1] == '.')
+					sl--;	/* a negative precision counts as none */
+				else if (sl < 28)
+					sl += (size_t)snprintf(spec + sl, sizeof(spec) - sl, "%d", v);
+			} else if (sl < 28) {
+				spec[sl++] = *q;
+			}
+		}
 		while (*q && strchr("hlqjzt", *q)) {
 			if (*q == 'l' || *q == 'q' || *q == 'j' || *q == 'z' || *q == 't')
 				lng++;
+			if (sl < sizeof(spec) - 2)
+				spec[sl++] = *q;
 			q++;
 		}
 		if (!*q)
@@ -945,12 +962,9 @@ xg_fmt(char *out, size_t len, const char *fmt, va_list *ap)
 			va_end(inner);
 			p = q + 2;
 		} else {
-			size_t sl = MIN((size_t)(q - p + 1), sizeof(spec) - 1);
-			memcpy(spec, p, sl);
+			spec[sl++] = *q;
 			spec[sl] = 0;
-			if (strchr(spec, '*'))	/* width or precision from the arguments: rare in drm, print it plainly */
-				n = snprintf(out + o, len - o, "%s", spec);
-			else if (*q == '%')
+			if (*q == '%')
 				n = snprintf(out + o, len - o, "%%");
 			else if (*q == 's')
 				n = snprintf(out + o, len - o, spec, va_arg(*ap, const char *));
