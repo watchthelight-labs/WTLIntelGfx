@@ -305,6 +305,7 @@ xg_pci_scan(void)
 	OSObject *obj;
 	xg_pci_xnu **v = NULL, *h;
 	size_t n = 0, cap = 0;
+	int error = 0;
 
 	if (gXgPciScanned)
 		return (0);
@@ -319,18 +320,14 @@ xg_pci_scan(void)
 
 		if (pci == NULL || xg_pci_lookup(pci) != NULL || !xg_pci_wanted(pci))
 			continue;
-		if ((h = (xg_pci_xnu *)IOMallocZero(sizeof(*h))) == NULL)
-			break;
-		pci->retain();
-		h->pci = pci;
-		h->next = gXgPciDevs;
-		gXgPciDevs = h;
 		if (n == cap) {
 			size_t ncap = cap ? cap * 2 : 64;
 			xg_pci_xnu **nv = (xg_pci_xnu **)IOMallocZero(ncap * sizeof(*nv));
 
-			if (nv == NULL)
+			if (nv == NULL) {
+				error = ENOMEM;
 				break;
+			}
 			if (v != NULL) {
 				memcpy(nv, v, n * sizeof(*nv));
 				IOFree(v, cap * sizeof(*v));
@@ -338,9 +335,29 @@ xg_pci_scan(void)
 			v = nv;
 			cap = ncap;
 		}
+		if ((h = (xg_pci_xnu *)IOMallocZero(sizeof(*h))) == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		pci->retain();
+		h->pci = pci;
+		h->next = gXgPciDevs;
+		gXgPciDevs = h;
 		v[n++] = h;
 	}
 	it->release();
+	if (error != 0) {
+		/* newbus has seen none of them yet: forget what this scan found, so that the stage fails and can run again */
+		while (n > 0) {
+			h = v[--n];
+			gXgPciDevs = h->next;	/* the newest is the head */
+			h->pci->release();
+			IOFree(h, sizeof(*h));
+		}
+		if (v != NULL)
+			IOFree(v, cap * sizeof(*v));
+		return (error);
+	}
 	/* insertion sort: a few dozen functions */
 	for (size_t i = 1; i < n; i++) {
 		xg_pci_xnu *t = v[i];
