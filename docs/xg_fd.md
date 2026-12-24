@@ -83,9 +83,10 @@ opener's table stays as long as the node, and a new process with the opener's pi
 
 ## What is stubbed or limited
 
-- mmap: XNU refuses `mmap(2)` on character devices, so there is no `d_mmap`. Mapping a GEM object has to be an
-  XeGfx ioctl (or an IOUserClient memory type) that calls `fo_mmap`/LinuxKPI's `linux_file_mmap_single` and maps the
-  result into the task with Mach VM. `xg_fd_inst_fget()` returns the instance's file for that path. Needed by X4.
+- mmap: XNU refuses `mmap(2)` on character devices, so there is no `d_mmap`. A GEM object is mapped by ioctl instead:
+  `xg_fd_dev_ioctl()` hands group `'N'` (and `DRM_IOCTL_GET_PCIINFO`) to the hook `xg_fd_map_ioctl`, which stage 4 sets
+  to the i915 side (`xkpi/src/i915/xg_i915_map.c`). `xg_fd_map_close` ends a node's mappings when the node closes, and
+  again after a call by number whose node closed while it was mapping.
 - kqueue on the device node: not wired (`fo_kqfilter` exists in LinuxKPI, no cdevsw hook). Not needed before X6.
 - eventfd: XNU has none. `eventfd_get/put/signal` are real, on a FreeBSD-style `struct eventfd`; the only creator is
   `xg_fd_eventfd_create()` (private descriptor), for a future XeGfx ioctl.
@@ -113,8 +114,8 @@ opener's table stays as long as the node, and a new process with the opener's pi
 - `vref()`/`vrele()` (misc): only count `v_usecount` on XeGfx vnodes, never free or recycle them; xg_fd owns that
   memory and reads `v_usecount` before freeing.
 - `selrecord()`/`selwakeup()`: XNU exports functions with these names but another ABI (`proc_t`, XNU's
-  `struct selinfo`), so FreeBSD-side callers must not link to them. A shim `sys/selinfo.h` override should map
-  `selrecord` to `xg_fd_selrecord` and `selwakeup`/`selwakeuppri` to `xg_fd_selwakeup`, which wake every waiting
-  XeGfx select (select tolerates spurious wakeups). The same name clash applies to other symbols that
-  `tools/kpi_split.py` counts as provided by XNU only because the names match.
-- `xg_fd_xnu_fini()` should be called from the kext's stop path once teardown exists, after every node is destroyed.
+  `struct selinfo`), so FreeBSD-side callers must not link to them. `shim/include/sys/selinfo.h` maps `selrecord` to
+  `xg_fd_selrecord` and `selwakeup`/`selwakeuppri` to `xg_fd_selwakeup`, which wake every waiting XeGfx select (select
+  tolerates spurious wakeups). `xg_bsdnames.h` renames the other names that clash (`docs/xg_misc.md`).
+- `xg_fd_xnu_fini()` has no caller: the kext cannot unload once a stage has started. A teardown would call it after
+  every node is destroyed.

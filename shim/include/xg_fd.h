@@ -27,7 +27,7 @@ extern "C" {
 
 /* FreeBSD side, called from the XNU cdevsw and the devfs clone function */
 int	xg_fd_inst_alloc(int slot);
-/* "free F lookup L opening O open P max M; lock held by T at FUNC for N ms" for debug.xegfx_fd */
+/* "free F lookup L opening O open P peak M of T recycled R; lock held at FUNC for N ticks" for debug.xegfx_fd */
 void	xg_fd_diag(char *buf, unsigned long len);
 void	xg_fd_inst_free(int inst);
 int	xg_fd_dev_open(int inst, int fflags);

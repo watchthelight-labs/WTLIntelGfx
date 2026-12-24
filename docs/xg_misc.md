@@ -29,32 +29,28 @@ the RB tree per node, OID_AUTO numbering, contexts, refcounted nodes, and remova
   sysctl replaces the whole string. A tester who writes only `xegfx.nvram_trace=1` loses those two, so include them.
 - XNU exports `sysctl__children`, `sysctl_handle_int`, `sysctl_handle_long`, `sysctl_handle_string` and
   `sysctl_handle_opaque`, but with XNU's own struct layouts. `tools/kpi_split.py` therefore counts them as already
-  provided. The FreeBSD versions are defined here, so the kext's static link binds to these instead.
+  provided. The FreeBSD versions are defined here, under the names the next section describes.
 - `oid_running` never goes up, since nothing outside calls the handlers. Removal therefore has nothing to drain.
 
 ## Symbols defined here that XNU also exports (wrong ABI)
 
+`shim/include/xg_bsdnames.h`, a forced include of every FreeBSD and Linux unit, renames them (`sbuf_new` becomes
+`xg_bsd_sbuf_new`, and so on), and `tools/shadow_check.py` fails the link when a new one appears. Before that,
+`_start` registered an XNU oid with FreeBSD's `sysctl_register_oid` and panicked (I-094).
+
 Besides the sysctl ones above, xg_misc.c defines the whole FreeBSD `sbuf(9)` API (`sbuf_new`, `_delete`,
 `_finish`, `_data`, `_len`, `_clear`, `_setpos`, `_bcat`, `_bcpy`, `_cat`, `_cpy`, `_putc`, `_printf`,
 `_vprintf`, `_error`, `_done`). It also defines `knote`. XNU's versions take XNU structs (its `struct sbuf` differs, and its `knote` takes
-a `klist`), so LinuxKPI must never bind to them. This applies to the whole kext, though: XNU-side `.cpp` code
-in XeGfx that wants XNU's own `sysctl_handle_*`, `sysctl__children`, `sbuf_*` or `knote` would get the FreeBSD ones.
-None does today. The proper fix is to rename them in shim header overrides (`#define sbuf_new
-xg_sbuf_new`, and so on). Other XNU exports with the same problem belong to other areas and are listed in the report:
-`eventhandler_*`, `kmem_free`, `vm_page_*`, `pmap_*_page`, `log`, `osrelease`, `copyin`/`copyout`.
+a `klist`), so LinuxKPI must never bind to them, and the XNU-side `.cpp` code, which does not see the header, must
+keep XNU's own. The header holds the names of the other areas too (`eventhandler_*`, `kmem_free`, `vm_page_*`,
+`pmap_*_page`, `log`, `wakeup`).
 
 ## counter(9)
 
 A counter is one 64-bit cell, made with `counter_u64_alloc` and read atomically by `sysctl_handle_counter_u64`.
-**Header change needed:** amd64's `machine/counter.h` adds through `%gs:(c)`, which on XNU indexes XNU's per-CPU
-data and would corrupt it. The only user today is `counter_u64_add(lkpi_pci_nseg1_fail, 1)` in `linux_pci.c`, on
-a DMA failure path. A `shim/include/machine/counter.h` override should provide:
-
-```c
-#define counter_u64_add(c, i)	atomic_add_64((volatile uint64_t *)(c), (i))
-#define counter_u64_fetch(c)	atomic_load_64((volatile uint64_t *)(c))
-#define counter_u64_zero(c)	atomic_store_64((volatile uint64_t *)(c), 0)
-```
+amd64's own `machine/counter.h` adds through `%gs:(c)`, which on XNU indexes XNU's per-CPU data and would corrupt it,
+so `shim/include/machine/counter.h` replaces it with atomic operations on that cell. The only user today is
+`counter_u64_add(lkpi_pci_nseg1_fail, 1)` in `linux_pci.c`, on a DMA failure path.
 
 ## Group taskqueues
 
@@ -79,7 +75,7 @@ two-reference handoff, so a late callback after a timeout is safe. Images are ca
   (`i915/mtl_guc_70.bin` becomes `mtl_guc_70.bin`), which is the name to ship under Resources.
 - kernelmanagerd answers only after the kext's start routine has returned. A firmware request made from `_start`
   waits out the full 30 s timeout. The i915 probe has to run from an IOService start or a thread.
-- Untested so far: whether kernelmanagerd serves resources for a kext loaded from the auxiliary KC.
+- On the Legion the request for a kext in the auxiliary KC failed (N-228), which is why the image is linked in.
 - Images linked into the binary (`xg_fw_embedded`, built by `tools/link.sh`) are served first, without a round trip.
   Only `mtl_guc_70.bin` is linked, which covers the Meteor Lake and Arrow Lake IDs. `xg_dma_igpu_guc_fw()` in `xg_dma.c`
   maps an iGPU device ID to the image its family needs. Stages 3 and up check that the image for the iGPU is linked and
@@ -92,8 +88,8 @@ two-reference handoff, so a late callback after a timeout is safe. Images are ca
 There is no FreeBSD kqueue on XNU. `knlist_*` keep FreeBSD's list and lock semantics. `knote()` runs each note's
 `f_event`, but activation has nowhere to go. `seldrain` calls `xg_fd_selwakeup`. `selrecord` and `selwakeup` are
 deliberately not defined here: `xg_fd.cpp` calls XNU's functions of those names, and a FreeBSD definition anywhere
-in the kext would capture those calls. FreeBSD callers need the `sys/selinfo.h` rename that `docs/xg_fd.md`
-describes.
+in the kext would capture those calls. FreeBSD callers get `shim/include/sys/selinfo.h`, which maps the names to
+`xg_fd_selrecord` and `xg_fd_selwakeup`.
 
 ## Deliberately minimal
 
@@ -124,5 +120,5 @@ describes.
 
 ## Stub
 
-- `cdev_mgtdev_pager_free_pages` calls `xg_unimpl`. It needs the vm area's device pager objects and is first
-  reached when GEM objects are mmapped to userspace (X5).
+- `cdev_mgtdev_pager_free_pages` calls `xg_unimpl`. It needs the vm area's device pager objects. GEM objects reach
+  userspace through the node's own ioctl (`docs/xg_vm.md`) and not through that pager.
