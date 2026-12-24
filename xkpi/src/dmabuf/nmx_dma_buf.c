@@ -1,6 +1,6 @@
 /*
  * dma-buf for the macOS port, written for this port from the interface drm_prime.c, amdgpu_dma_buf.c and TTM use
- * (see override/include/linux/dma-buf.h; drm-kmod's own implementation is GPL and is not used).
+ * (see xkpi/include/linux/dma-buf.h; drm-kmod's own implementation is GPL and is not used).
  *
  * A dma-buf here is a kernel object only: it can be exported, referenced, attached, pinned, mapped for a device and
  * vmapped, with the exporter's reservation object as the lock, exactly as drivers expect. What macOS does not allow
