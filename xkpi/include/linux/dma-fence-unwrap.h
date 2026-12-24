@@ -1,6 +1,6 @@
 /*
  * Walking the fences inside fence containers (arrays and chains), for the macOS port; written for this port
- * (drm-kmod's header is GPL and not used). Implemented in src/nmx_dma_fence_unwrap.c.
+ * (drm-kmod's header is GPL and not used). Implemented in src/dmabuf/nmx_dma_fence_unwrap.c.
  */
 #ifndef NMXKPI_LINUX_DMA_FENCE_UNWRAP_H
 #define NMXKPI_LINUX_DMA_FENCE_UNWRAP_H

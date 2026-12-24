@@ -113,7 +113,8 @@ xg_dma_stolen_init(void)
 	gen11 = xg_dma_id_in(dev, xg_dma_gen11_ids, nitems(xg_dma_gen11_ids));
 	mtl = xg_dma_id_in(dev, xg_dma_mtl_ids, nitems(xg_dma_mtl_ids));
 	if (!gen11 && !mtl) {
-		printf("xegfx: iGPU 8086:%04x is older than gen11, stolen memory not probed\n", dev);
+		/* older than gen11, or newer than the ID lists of the drm-kmod tree this was built from */
+		printf("xegfx: iGPU 8086:%04x is not in the gen11 to Arrow Lake ID lists, stolen memory not probed\n", dev);
 		return;
 	}
 	if (xg_dma_xnu_cfg_read32(0, 2, 0, XG_GMCH_CTRL & ~3u, &ggc) != 0 ||

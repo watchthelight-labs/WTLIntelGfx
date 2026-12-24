@@ -24,7 +24,7 @@ Each area has its own design note in `docs/`:
 
 - **sched** (`xg_sched.md`): kernel threads on XNU threads, a FreeBSD `struct thread` for each XNU thread while it is in the driver (`curthread`), `sched_pin` and critical sections on a spin lock (no CPU binding, it is not a public KPI), ck_epoch, kernel FPU sections.
 - **vm** (`xg_vm.md`): real FreeBSD `vm_page` arrays, backed by IOKit allocations and kept in a pctrie. There is no direct map on macOS, so physical-to-virtual lookups go through the IOKit mappings the shim made. `kva_alloc` takes from a pageable reservation.
-- **pci** (`xg_pci.md`): a newbus tree (`root0`, `pcib0`, `pci0`) built over every IOPCIDevice, config space and BARs through IOPCIDevice, MSI through IOInterruptEventSource. LinuxKPI's `vgapci` and `drmn` attach to it the way they do on FreeBSD.
+- **pci** (`xg_pci.md`): a newbus tree (`root0`, `pcib0`, `pci0`) built over the IOPCIDevices that i915 needs, config space and BARs through IOPCIDevice, MSI through IOInterruptEventSource. LinuxKPI's `vgapci` and `drmn` attach to it the way they do on FreeBSD.
 - **dma** (`xg_dma.md`): `bus_dma` tags on IOKit memory, the stolen-memory probe, GTT entry points, ACPI notifiers, the backlight registry.
 - **fd** (`xg_fd.md`): character devices as XNU devfs clone nodes, so every `open` of a DRM node gets its own file, as LinuxKPI expects; private file tables; eventfd.
 - **misc** (`xg_misc.md`): a private sysctl tree, tunables read from boot-args or from `debug.xegfx_env`, sbuf, counters, task queue groups, firmware loading from the kext's `Resources`, select and knotes.
@@ -47,7 +47,7 @@ Stage 4 runs every SYSINIT in the kext, the way FreeBSD's module loader does: dr
 
 i915's probe returns success even when the GuC firmware failed to load: it marks the GT wedged and carries on. So stage 4 then asks i915 directly (`xg_i915_state`) and fails with -5 when a GT is wedged and -62 when the GuC is not running or submission does not go through it. The answers land in the `XeGfxGt` dictionary: firmware status codes for GuC, HuC and GSC (10 is running), the GuC version, the engine count and the render node minor.
 
-i915 6.12's `disable_display` still creates every connector and talks to the panel's AUX channel. The NvGfx overlay adds `compat.linuxkpi.i915_xegfx_no_display` (default 1), which skips the display driver entirely until XeGfx owns the panel. The build also refuses to link when any source failed to compile, so a missing object can no longer turn into a panicking stub.
+i915's `disable_display` still creates every connector and talks to the panel's AUX channel. The NvGfx overlay adds `compat.linuxkpi.i915_xegfx_no_display` (default 1), which skips the display driver entirely until XeGfx owns the panel. The build also refuses to link when any source failed to compile, so a missing object can no longer turn into a panicking stub.
 
 drm-kmod disables the GuC on FreeBSD on purpose: its default-options code is under `#ifndef __FreeBSD__` ("GuC is known to be broken"), so `enable_guc` stays at -1 and i915 takes the no-GuC path. Meteor Lake and Arrow Lake have no execlist submission, so that path finds the WOPCM already locked and returns -EIO, and the GT is declared wedged. XeGfx's default environment sets `compat.linuxkpi.i915_enable_guc=3` (load HuC, GuC submission).
 
@@ -65,7 +65,7 @@ Around a userspace check, `debug.xegfx_hold=N` arms a second watchdog that panic
 
 A whole-machine hang leaves neither a panic nor a log. With `xegfx.nvram_trace=1` in `debug.xegfx_env`, a timer writes the running stage, the breadcrumb (`xg_progress`, which names the SYSINIT entry during stage 4) and the newest console line to the NVRAM variable `xegfx-step` every 250 ms while something changed, and syncs it; the previous boot's value moves to `xegfx-step-prev`. It is off by default because it writes NVRAM.
 
-Two switches in `debug.xegfx_env` exist only to A/B the whole-machine stall under heavy I/O (I-116). `xegfx.irqoff_check=0` turns off the interrupts-off checker and its 20 ms wakeup. `xegfx.gtawake=1` takes every GT's power reference after stage 4's GT check, as i915's `forcewake_user` debugfs file does, and `xegfx.gtawake=2` also holds forcewake on all domains, so the GT never enters RC6; both stay held until the next restart and cost iGPU power. zep245's Tiger Lake port stopped its whole-Mac freezes only at the second level. `XeGfxGt` in the registry reports `gtawake-gts`.
+Two switches in `debug.xegfx_env` exist only to A/B the whole-machine stall under heavy I/O (I-116). `xegfx.irqoff_check=0` turns off the interrupts-off checker and its 20 ms wakeup; it has to be set before the first stage runs, because that stage starts the checker and nothing stops it again. `xegfx.gtawake=1` takes every GT's power reference after stage 4's GT check, as i915's `forcewake_user` debugfs file does, and `xegfx.gtawake=2` also holds forcewake on all domains, so the GT never enters RC6; both stay held until the next restart and cost iGPU power. zep245's Tiger Lake port stopped its whole-Mac freezes only at the second level. `XeGfxGt` in the registry reports `gtawake-gts`.
 
 `tools/xgprobe.c` is the first client: it opens the render node, reads the DRM version and i915 params, queries the engines, creates a context and, on every legacy ring, runs a softpinned batch that stores a dword into a second buffer, both mapped through the ioctl. i915 refuses pread, pwrite and relocations after Tiger Lake, so the mapping is the only way to get a batch to the GPU.
 
@@ -82,6 +82,24 @@ i915's display code stays off, so nothing tells the stolen-memory allocator that
 ## Firmware
 
 Gen12 and later need Intel's GuC firmware for command submission (from Alder Lake-P on, in practice also on Meteor Lake and Arrow Lake). The kext carries the blobs it needs in `Contents/Resources` under their base names (`mtl_guc_70.bin`), with Intel's `LICENSE.i915`. LinuxKPI's `request_firmware` asks for `i915/mtl_guc_70.bin`, the shim retries with the base name, and the XNU side loads it through `OSKextRequestResource`. That request only completes after `_start` has returned, which is one more reason the stages run later.
+
+## Debug bits of the Metal plugin
+
+Every process that loads the plugin reads a number from `/Library/GPUBundles/nvmtl/xe-live`, again within 250 ms after the file changes (it compares whole seconds of the file's time, so two writes in one second can count as one). The file does not exist by default. The number is a sum of these bits:
+
+| Bit | What it does |
+|---|---|
+| 1, 2, 4 | `commit` waits for the GPU when the command buffer has a blit (1), compute (2) or render (4) encoder |
+| 8 | `commit` waits for every command buffer |
+| 16 | bits 1 to 8 apply to WindowServer and to every other process (without 16 and 32: WindowServer only) |
+| 32 | bits 1 to 8 apply to every process but WindowServer |
+| 64 | an app does not wait at `commit` for its render passes and IOSurface writes, which it does by default on Intel |
+| 128 | WindowServer logs its passes and draws, 400 lines of each kind every time the bit is set |
+| 256 | a pass that samples its own target gets no copy of it and no barrier |
+| 1024 | WindowServer counts the render command buffers that saw a panel copy before they finished |
+| 2048 | WindowServer dumps the small target behind a blur to `/tmp`, while `/tmp/nvmtl-dump-request` exists |
+| 4096 | with 128: the log also gets the first floats of the vertex and fragment buffers of each draw |
+| 8192 | a texture barrier inside a pass does not bring the copy of the target up to date |
 
 ## Testing on a real machine
 

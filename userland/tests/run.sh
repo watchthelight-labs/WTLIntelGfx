@@ -8,6 +8,7 @@ mkdir -p "$out" || exit 2
 rc=0
 sh "$here/check_patches.sh" || rc=1
 bash "$here/check_build_scripts.sh" || rc=1
+OUT=$out bash "$here/check_vk_tools.sh" || rc=1
 # xf86drm_xegfx.c is the second file of libdrm-xegfx.patch: cut it out, without the file header lines
 sed -n '/^+++ b\/xf86drm_xegfx.c$/,/^--- a\/xf86drm_xegfx.h$/p' "$here/../patches/libdrm-xegfx.patch" |
     sed '1,2d;$d' | sed 's/^+//' > "$out/xegfx_src.c"

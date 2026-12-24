@@ -184,6 +184,7 @@ SAMPLES = {
 # lines that look close and must prove nothing
 DECOYS = [
     ("match", "xegfx: iGPU 8086:7d67 is older than gen11, stolen memory not probed"),
+    ("match", "xegfx: iGPU 8086:b082 is not in the gen11 to Arrow Lake ID lists, stolen memory not probed"),
     ("guc_ready", "drmn0: [drm] GT0: GUC: submission disabled"),
     ("guc_ready", '      "XeGfxGt" = {"wedged"=0,"guc-submission"=0}'),
     ("context", '      "XeGfxGt" = {"wedged"=0,"engines"=0}'),

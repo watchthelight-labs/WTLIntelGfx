@@ -1,7 +1,8 @@
 # xkpi
 
 Overlay for the XeGfx build (`XEGFX_OVERLAY`, see `harness/score.py`): replacements for drm-kmod files
-that are GPL-only, so the kext contains no GPL-only code (Legion I-097), and LinuxKPI fixes not yet in FreeBSD.
+that are GPL-only, so the kext contains no GPL-only code (Legion I-097), and LinuxKPI fixes not yet in FreeBSD. The drm-kmod files below are
+from drm-kmod commit `c16de0f` (Linux 6.14 level), the tree the kext is built from.
 
 | Path | Origin | Licence |
 |---|---|---|
@@ -16,7 +17,7 @@ that are GPL-only, so the kext contains no GPL-only code (Legion I-097), and Lin
 | `src/i915/intel_breadcrumbs.c` | drm-kmod `drivers/gpu/drm/i915/gt/intel_breadcrumbs.c` with two changes: its local includes say `gt/` because the file builds from here, and `signal_irq_work()` reads the next signaler before the loop body can drop the last reference to the current one. That is the upstream patch "drm/i915/gt: Fix ce use-after-free in signal_irq_work()" by Wentao Liang (linux-kernel, 2026-09-16), written with FreeBSD LinuxKPI's RCU list macros; [VedCloud/Meteor-Lake-Xe-LPG-Metal-Graphics](https://github.com/VedCloud/Meteor-Lake-Xe-LPG-Metal-Graphics) hit this use-after-free on Meteor Lake | MIT, as the i915 file |
 | `src/i915/intel_guc_submission.c` | drm-kmod `drivers/gpu/drm/i915/gt/uc/intel_guc_submission.c` with four Linux patches: 0323a5127e7c and c557fd1050f6 (GuC wakeref and the G2H count underflow), and a36b5f39809d and 8f8c07d1eeaa by Umesh Nerlige Ramappa (a deregister-done message for a context that did not ask for one is refused, and the engine lookup range-checks the class and instance the GuC sends) | MIT, as the i915 file |
 | `src/i915/intel_engine_heartbeat.c` | drm-kmod `drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c` with Linux 4c71fd099513 (a parked heartbeat put its reference twice) | MIT, as the i915 file |
-| `src/i915/intel_gsc.c` | drm-kmod `drivers/gpu/drm/i915/gt/intel_gsc.c` with Linux 8cadce97bf26 (the GSC top half ran with interrupts off) | MIT, as the i915 file |
+| `src/i915/intel_gsc.c` | drm-kmod `drivers/gpu/drm/i915/gt/intel_gsc.c` with Linux 8cadce97bf26 (the GSC top half ran with interrupts off). FreeBSD's tree has that code under `__FreeBSD_not_yet`, so the change has no effect in the kext yet | MIT, as the i915 file |
 | `src/i915/xg_i915_exec.c` | written for this fork: the XeGfx stage 4 GT check, the stage 5 per-engine request and the stage 6 store-dword check | MIT |
 | `src/i915/xg_i915_map.c` | written for this fork: GEM mapping through ioctls, with the struct layout and ioctl numbers of NullMoth's Darwin libdrm patch so that patch works unchanged (an interface, no code taken) | MIT |
 | `src/i915/xg_drm_sync.c`, `xg_drm_sync.h` | written for this fork: a GEM object's implicit fences to and from a syncobj, following Linux's dma-buf sync_file export and import, and `DRM_IOCTL_GET_PCIINFO` | MIT |

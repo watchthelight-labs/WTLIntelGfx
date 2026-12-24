@@ -39,6 +39,23 @@ meson setup mesa/build mesa --native-file native-target.ini --prefix=$X/prefix -
 5. `scripts/build_loader.sh` (`logs/loader.log`): Khronos headers and loader into `loader-prefix/`, for vkprobe only.
 6. vkprobe and drmlist in `tools/`: `fill.comp` compiled with `glslangValidator -V --target-env vulkan1.3`, checked with `spirv-val`, turned into `fill_spv.h` with `xxd -i -n fill_spv`; `vkprobe` linked against `loader-prefix/lib/libvulkan.dylib`, `drmlist` against the new libdrm (built, not run: there are no `/dev/dri` nodes yet).
 
+## Test tools
+
+All are in `tools/`; each file starts with what it checks. What a build of each needs:
+
+| Tool | Generated header | Links |
+|---|---|---|
+| `vkprobe.c`, `vkcoh.c` | `fill_spv.h` | the Vulkan loader |
+| `vkhost.c` | `fill_spv.h` | the Vulkan loader, IOSurface, CoreFoundation |
+| `vkdraw.c` | `tri_spv.h` | the Vulkan loader |
+| `drmlist.c`, `drmdiag.c` | none | libdrm |
+| `mtlprobe.m` | none | Foundation, Metal, IOKit |
+| `mtlbench.m` | none | Foundation, Metal, IOSurface, IOKit |
+
+`fill_spv.h` is made in step 6. `tri_spv.h` holds two arrays, made the same way from `tri.vert` and `tri.frag` with the names `tri_vert_spv` and `tri_frag_spv`. No script builds these tools.
+
+`tests/check_vk_tools.sh` (part of `tests/run.sh`) builds vkprobe, vkcoh and vkdraw against a stand-in driver that fails at one call and checks that they stop with an error. It needs the Vulkan headers (`VULKAN_INCLUDE`) and is skipped without them.
+
 ## Deviations and fixes
 
 No diffs to Mesa or libdrm sources beyond the two NullMoth patches. Build-side changes:
@@ -54,7 +71,7 @@ Libs: -lexpat
 Cflags:
 ```
 
-- ICD manifest for tests: `intel_test_icd.json` points at `prefix/lib/libvulkan_intel.dylib`.
+- ICD manifest for tests: `intel_test_icd.json` points at `prefix/lib/libvulkan_intel.dylib`. No script writes it; it is made by hand.
 
 ## Minimum macOS target
 

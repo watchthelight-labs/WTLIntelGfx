@@ -1347,7 +1347,7 @@ static int gIopVblSync = 1;
 static int gIopCopyUs, gIopCopyUsMax, gIopVblWaitUs, gIopVblPipe = -1;
 static SInt64 gCntIopVblHit, gCntIopVblMiss;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vblsync, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSync, 0,
-           "1 = copy an Intel panel frame at the start of its vblank, in one bulk copy; 0 = the old word copy at any time");
+           "1 = copy an Intel panel frame at the start of its vblank, in one bulk copy; 0 = the old word copy at any time. Used only with nvaccel_iop=1; a swap without it copies at any time");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_copy_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUs, 0, "last Intel panel frame copy, us");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_copy_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUsMax, 0, "longest Intel panel frame copy, us (write 0 to reset)");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vbl_wait_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblWaitUs, 0, "last wait for the Intel pipe's vblank, us");
@@ -1412,7 +1412,9 @@ static void nvXeIopCapLater(const volatile unsigned *d, unsigned dpr, const vola
 }
 static IOMemoryMap *gXeMmio;
 // I-119: read-only window on the display registers (PSR, FBC, cursor and plane state the firmware left), 64 dwords
-// from mmio_addr; nothing here writes MMIO.
+// from mmio_addr. Reading the window writes nothing; the two sysctls after it do write: nvaccel_fb_pat the scanout's GGTT
+// entries when root sets it, nvaccel_dpcd the AUX A registers whenever anyone reads it. They know only display 14 (Meteor
+// and Arrow Lake) and answer ENOENT until a frame was copied with debug.nvaccel_iop=1, which is what maps the registers.
 static int gMmioAddr = 0x60800;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_mmio_addr, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gMmioAddr, 0, "first register of the mmio window");
 static int nvaccel_mmio_win_sysctl SYSCTL_HANDLER_ARGS
