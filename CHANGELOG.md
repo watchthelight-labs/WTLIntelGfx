@@ -4,6 +4,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- A log line with a `*` width or precision next to `%pe` or `%pV` no longer reads the wrong argument (`xg_fmt`), and
+  the kext refuses to unload once a stage has started, where it only refused after one had passed. Not run on hardware.
+- A PCI scan that runs out of memory fails with ENOMEM and can be repeated; it used to answer 0 and stay incomplete.
+  Not run on hardware.
+- An iGPU outside the stolen-memory ID lists is logged as that, not as "older than gen11". Not run on hardware.
+- vkprobe, vkcoh, vkhost and vkdraw stop with an error when the driver fails a call. vkcoh said OK when it could not
+  allocate from any memory type. Checked on the host against a stand-in driver, vkhost only read.
 - `tools/igfx/igfx_timeline.py` (host only, not run on hardware): reads a kernel log, dmesg, unified-log export or ioreg
   dump of a boot with XeGfx and lists the stages from match to first flip with the time of each, the gap to the stage
   before, the log line that proves it and the first stage that is missing or failed. `--compare A B` shows two boots
