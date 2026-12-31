@@ -189,7 +189,9 @@ def flags(mod):
          "-include", os.path.join(LKPI, "common/include/linux/compiler_types.h"),
          "-include", os.path.join(LKPI, "common/include/linux/kconfig.h"),
          "-include", os.path.join(ROOT, "shim/include/xg_bsdnames.h"),
-         "-Wno-everything", "-ferror-limit=1"]
+         "-Wno-everything", "-ferror-limit=1",
+         # the same objects wherever the sources lie
+         f"-ffile-prefix-map={KMOD}=drm-kmod", f"-ffile-prefix-map={SRC}/freebsd=freebsd", f"-ffile-prefix-map={ROOT}=xegfx"]
     if mod not in ("lkpi", "shim", "kern"):  # consumers only; the base-kernel LinuxKPI is built without it
         f.append("-DLINUXKPI_VERSION=61400")
     mk = make_cflags(mod)
