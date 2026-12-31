@@ -115,7 +115,7 @@ def overlay_sources(mod):
     return sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith(".c"))
 
 
-KERN_SRCS = ["kern/subr_eventhandler.c"]
+KERN_SRCS = ["kern/subr_eventhandler.c", "libkern/strstr.c"]
 # LinuxKPI's own implementation, minus subsystems the GPU stack does not use
 LKPI_SKIP = ("80211", "usb", "netdev", "skbuff", "mhi", "page_pool", "i2cbb", "hdmikmod", "videokmod", "cmdline", "linux_i2c", "linux_acpi")
 
