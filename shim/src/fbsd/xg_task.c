@@ -310,6 +310,7 @@ callout_reset_sbt_on(struct callout *c, sbintime_t sbt, sbintime_t prec, callout
 {
 	sbintime_t when = (flags & C_ABSOLUTE) ? sbt : xg_sbinuptime() + sbt;
 	sbintime_t now = xg_sbinuptime();
+	sbintime_t want = when;	/* the deadline stays put even if the run token must change */
 	unsigned long long iv;
 	int was;
 
@@ -323,7 +324,7 @@ callout_reset_sbt_on(struct callout *c, sbintime_t sbt, sbintime_t prec, callout
 	c->c_time = when;
 	c->c_iflags |= CALLOUT_PENDING;
 	c->c_flags |= CALLOUT_ACTIVE;
-	nanoseconds_to_absolutetime((unsigned long long)sbttons(when > now ? when - now : 0), &iv);
+	nanoseconds_to_absolutetime((unsigned long long)sbttons(want > now ? want - now : 0), &iv);
 	thread_call_enter1_delayed(XG_CALL(c), (void *)(uintptr_t)when, mach_absolute_time() + iv);
 	return (was);
 }
