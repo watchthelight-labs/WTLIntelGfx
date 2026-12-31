@@ -209,6 +209,12 @@ xg_pci_null_add_child(device_t bus, u_int order, const char *name, int unit)
 	panic("%s: bus_add_child is not implemented", device_get_nameunit(bus));
 }
 
+static struct fb_info *
+xg_pci_null_fb_info(device_t dev)
+{
+	return (NULL);
+}
+
 #define XG_DESC(name, def) \
 	struct kobjop_desc name##_desc = { 0, { &name##_desc, (kobjop_t)(def) } }
 
@@ -250,6 +256,8 @@ XG_DESC(pci_get_id, kobj_error_method);
 XG_DESC(pci_iov_init, kobj_error_method);
 XG_DESC(pci_iov_uninit, kobj_error_method);
 XG_DESC(pci_iov_add_vf, kobj_error_method);
+/* the same for its framebuffer child; the default of fb_if.m */
+XG_DESC(fb_getinfo, xg_pci_null_fb_info);
 
 /*
  * Newbus core (sys/kern/subr_bus.c)
@@ -563,6 +571,21 @@ xg_pci_make_device(device_t parent, const char *name, int unit)
 	dev->state = DS_NOTPRESENT;
 	TAILQ_INSERT_TAIL(&xg_pci_devices, dev, devlink);
 	return (dev);
+}
+
+/* the child of a class with that unit, or with the lowest one for any (-1), as in subr_bus.c */
+device_t
+device_find_child(device_t dev, const char *classname, int unit)
+{
+	device_t child, found = NULL;
+
+	TAILQ_FOREACH(child, &dev->children, link) {
+		if (child->devclass == NULL || strcmp(child->devclass->name, classname) != 0)
+			continue;
+		if (unit == -1 ? found == NULL || child->unit < found->unit : child->unit == unit)
+			found = child;
+	}
+	return (found);
 }
 
 device_t
