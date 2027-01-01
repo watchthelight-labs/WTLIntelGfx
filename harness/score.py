@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Compile every drm-kmod source (drm, dmabuf, ttm, i915) for the XNU kernel target with -fsyntax-only and rank what
 # breaks: missing headers first, then the most common first errors. The scoreboard is the X1 progress measure.
-import argparse, collections, concurrent.futures as cf, glob, json, os, re, shlex, subprocess, sys
+import argparse, collections, concurrent.futures as cf, glob, json, os, re, shlex, subprocess, sys, tempfile
 
 SRC = os.path.expanduser("~/src/xe-src")
 KMOD = os.path.join(SRC, "drm-kmod")
@@ -171,6 +171,34 @@ def make_cflags(mod):
     return out
 
 
+# FreeBSD's kernel interfaces that the sources include as *_if.h. The kernel build makes each header from its .m file, and
+# the two change together with sys/kobj.h, so headers made from another revision do not compile.
+INTERFACES = ("dev/backlight/backlight_if", "kern/bus_if", "kern/device_if", "dev/fb/fb_if", "dev/pci/pci_if",
+              "dev/pci/pci_iov_if", "dev/pci/pcib_if")
+IFGEN = os.path.join(ROOT, "out/gen")
+
+
+def make_interfaces():
+    """Make the interface headers from SRC's FreeBSD with its own makeobjops.awk, in IFGEN. Stops when one cannot be made."""
+    sys_dir = os.path.join(SRC, "freebsd/sys")
+    awk = os.path.join(sys_dir, "tools/makeobjops.awk")
+    os.makedirs(IFGEN, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=IFGEN) as tmp:  # the script writes to the current directory
+        for i in INTERFACES:
+            src, name = os.path.join(sys_dir, i + ".m"), os.path.basename(i) + ".h"
+            new = os.path.join(tmp, name)
+            for f in (awk, src):
+                if not os.path.isfile(f):
+                    sys.exit(f"{name}: no {f}")
+            r = subprocess.run(["awk", "-f", awk, src, "-h"], cwd=tmp, capture_output=True, text=True)
+            made = open(new).read() if os.path.isfile(new) else ""
+            if r.returncode or "#endif" not in made:
+                sys.exit(f"{name}: {awk} made no header of {src} (exit {r.returncode})\n{r.stdout}{r.stderr}".rstrip())
+            old = os.path.join(IFGEN, name)
+            if not os.path.isfile(old) or open(old).read() != made:
+                os.replace(new, old)  # whole at once: another --one may be compiling
+
+
 def flags(mod):
     gpl = [] if OVERLAY else [os.path.join(KMOD, "linuxkpi/gplv2/include")]
     ovl = [os.path.join(OVERLAY, "include")] if OVERLAY and os.path.isdir(os.path.join(OVERLAY, "include")) else []
@@ -178,7 +206,8 @@ def flags(mod):
            os.path.join(KMOD, "linuxkpi/bsd/include"), os.path.join(LKPI, "common/include"),
            os.path.join(LKPI, "dummy/include"), os.path.join(KMOD, "include"),
            os.path.join(KMOD, "include/uapi"), os.path.join(KMOD, "drivers/gpu/drm"), os.path.join(KMOD, "drivers/gpu"),
-           os.path.join(ROOT, "shim/gen"),
+           # the interface headers of the FreeBSD tree in use, then the other generated ones
+           IFGEN, os.path.join(ROOT, "shim/gen"),
            os.path.join(KMOD, MODULES.get(mod, "drivers/gpu/drm")),
            # FreeBSD's own kernel headers as the fallback, machine/ and x86/ mapped to amd64
            os.path.join(ROOT, "shim/fbsd"), os.path.join(SRC, "freebsd/sys"),
@@ -264,6 +293,7 @@ def main():
     ap.add_argument("--one", help="compile one shim source (shim flags, all errors shown) into out/one/; for parallel work")
     ap.add_argument("--json", default=os.path.join(ROOT, "out/score.json"))
     a = ap.parse_args()
+    make_interfaces()
     if a.one:
         src = os.path.abspath(a.one)
         o = os.path.join(ROOT, "out/one", os.path.basename(src) + ".o")
